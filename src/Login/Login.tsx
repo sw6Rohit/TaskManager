@@ -315,7 +315,7 @@ const Login: React.FC = () => {
                     <Text style={styles.rememberText}>Keep me logged in</Text>
                   </TouchableOpacity>
 
-                  <TouchableOpacity>
+                  <TouchableOpacity onPress={ ()=> navigation.navigate('ForgotPassword')}>
                     <Text style={styles.forgotText}>Forgot Password?</Text>
                   </TouchableOpacity>
                 </View>

@@ -101,6 +101,7 @@ class CallReceiver : BroadcastReceiver() {
         var duration = ((System.currentTimeMillis() - startedAt) / 1000).coerceAtLeast(0)
         var callType = "UNKNOWN"
         var timestamp = System.currentTimeMillis()
+        var sessionId: String? = null
 
         if (
             ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALL_LOG) ==
@@ -113,7 +114,8 @@ class CallReceiver : BroadcastReceiver() {
                         CallLog.Calls.NUMBER,
                         CallLog.Calls.DURATION,
                         CallLog.Calls.TYPE,
-                        CallLog.Calls.DATE
+                        CallLog.Calls.DATE,
+                        CallLog.Calls._ID
                     ),
                     "${CallLog.Calls._ID} > ? AND ${CallLog.Calls.DATE} >= ? AND ${CallLog.Calls.DATE} <= ?",
                     arrayOf(baselineRow.toString(), (startedAt - 2000).toString(), endedAt.toString()),
@@ -131,6 +133,7 @@ class CallReceiver : BroadcastReceiver() {
                             else -> "UNKNOWN"
                         }
                         timestamp = cursor.getLong(3)
+                        sessionId = "sim-${cursor.getLong(4)}-$timestamp"
                     }
                 }
             } catch (error: Exception) {
@@ -144,6 +147,7 @@ class CallReceiver : BroadcastReceiver() {
             .put("duration", duration)
             .put("callType", callType)
             .put("timestamp", timestamp)
+            .put("callSessionId", sessionId)
     }
 
     private fun latestRowId(context: Context): Long {

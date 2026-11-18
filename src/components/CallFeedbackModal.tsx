@@ -24,6 +24,7 @@ import {
 import moment from 'moment';
 
 export type DisconnectedCall = {
+  callSessionId?: string;
   phoneNumber: string;
   duration: number;
   callType: string;
@@ -99,7 +100,7 @@ const CallFeedbackModal = ({ call, selectedLeadId, onClose }: Props) => {
     setLoadingResponses(true);
     const load = async () => {
       try {
-        const id = selectedLeadId ?? (await resolveLeadCall());
+        const id = selectedLeadId ?? (await resolveLeadCall(call, String(user?.userId ?? '')));
         console.log(id);
 
         if (!id)
@@ -138,7 +139,7 @@ const CallFeedbackModal = ({ call, selectedLeadId, onClose }: Props) => {
     };
     load();
     return () => controller.abort();
-  }, [call?.phoneNumber, call?.timestamp, selectedLeadId, user?.userId, user?.token, retry]);
+  }, [call?.callSessionId, call?.phoneNumber, call?.timestamp, selectedLeadId, user?.userId, user?.token, retry]);
   const [followUpDate, setFollowUpDate] = useState(moment().add(1, 'day').hour(9).minute(0).second(0).millisecond(0).toDate());
   const [showDatePicker, setShowDatePicker] = useState(false);
 
@@ -168,6 +169,9 @@ const CallFeedbackModal = ({ call, selectedLeadId, onClose }: Props) => {
       return;
     }
     savingRef.current = true;
+    const callDate = call.callSessionId
+      ? new Date(call.timestamp).toISOString()
+      : moment().format('YYYY-MM-DDTHH:mm:ss.SSS[Z]');
     console.log({
       leadId,
       responseId,
@@ -179,7 +183,7 @@ const CallFeedbackModal = ({ call, selectedLeadId, onClose }: Props) => {
       actionBy: Number(user?.userId) || null,
       ipAddress: null,
       expectedUpdatedAt,
-      callDate: moment().format('YYYY-MM-DDTHH:mm:ss.SSS[Z]'),
+      callDate,
     });
 
     setSaving(true);
@@ -190,7 +194,7 @@ const CallFeedbackModal = ({ call, selectedLeadId, onClose }: Props) => {
           leadId,
           responseId,
           manualFollowUpDateTime: followUpDate.toISOString(),
-          callDate: moment().format('YYYY-MM-DDTHH:mm:ss.SSS[Z]'),
+          callDate,
           manualRemark: remarks.trim(),
           assignedUserId: null,
           mentorUserId: null,

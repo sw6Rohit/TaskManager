@@ -23,6 +23,8 @@ import DrawerNavigator from './src/navigation/DrawerNavigator';
 import WebViewScreen from './src/screens/WebViewScreen';
 import StudentRegistration from './src/screens/StudentRegistration';
 import StudentFees from './src/screens/StudentFees';
+import ForgotPassword from './src/Login/ForgotPassword';
+
 import CallFeedbackModal, {
   DisconnectedCall,
 } from './src/components/CallFeedbackModal';
@@ -127,6 +129,7 @@ const App = () => {
           <Stack.Screen name="TaskSummary" component={TaskSummary} />
           <Stack.Screen name="AttendanceScreen" component={AttendanceScreen} />
           <Stack.Screen name="WebViewScreen" component={WebViewScreen} />
+          <Stack.Screen name="ForgotPassword" component={ForgotPassword} />
           <Stack.Screen
             name="StudentRegistration"
             component={StudentRegistration}

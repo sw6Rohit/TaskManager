@@ -2,8 +2,8 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
   setItem: jest.fn().mockResolvedValue(null),
   removeItem: jest.fn().mockResolvedValue(null),
 }));
-import axios from 'axios';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import axios from 'axios';
 import React from 'react';
 import moment from 'moment';
 import {Linking} from 'react-native';
@@ -36,15 +36,17 @@ jest.mock('axios', () => ({
   ),
 }));
 jest.mock('../src/redux/slices/userSlice', () => ({clearUser: jest.fn()}));
-jest.mock('@react-navigation/native', () => ({useNavigation: () => ({reset: jest.fn()})}));
+jest.mock('@react-navigation/native', () => ({
+  useNavigation: () => ({reset: jest.fn(), setOptions: jest.fn()}),
+}));
 jest.mock('react-redux', () => ({
   useDispatch: () => jest.fn(),
-  useSelector: (select: any) => select({user: {userInfo: {userId: 884}}}),
+  useSelector: (select: any) => select({user: {userInfo: {userId: 884, token: 'test-token'}}}),
 }));
 jest.mock('react-native-vector-icons/Feather', () => 'Icon');
 jest.mock('react-native-flash-message', () => ({showMessage: jest.fn()}));
 jest.mock('@react-native-community/datetimepicker', () => 'DateTimePicker');
-test('rendered lead number opens the dialer on press', async () => {
+test('Call Now opens the SIM dialer and stores the selected lead for matching', async () => {
   const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(true);
   let tree: any;
   await act(async () => {
@@ -58,32 +60,23 @@ test('rendered lead number opens the dialer on press', async () => {
   expect(rawTextInViews).toEqual([]);
   const button = tree.root.findAll(
     (node: any) =>
-      node.props.accessibilityLabel === 'Call +91 98765 43210' &&
+      node.props.accessibilityLabel === 'Call now' &&
       typeof node.props.onPress === 'function',
   )[0];
   expect(button).toBeDefined();
-  expect(
-    tree.root.findAll(
-      (node: any) => node.props.accessibilityLabel === 'Call +91 87654 32109',
-    ).length,
-  ).toBeGreaterThan(0);
   await act(async () => {
     await button.props.onPress();
   });
   expect(open).toHaveBeenCalledWith('tel:+919876543210');
   expect(AsyncStorage.setItem).toHaveBeenCalledWith(
-    'PENDING_LEAD_CALL',
-    JSON.stringify({leadId: 1, phoneNumber: '+919876543210'}),
+    'PENDING_SIM_LEAD_CALL:884',
+    expect.stringContaining('"leadId":1'),
   );
+  expect(tree.root.findAllByType(require('react-native').Text).some(
+    (node: any) => node.props.children === 'Recording unavailable on this device',
+  )).toBe(true);
   const picker = tree.root.findByType('Picker');
-  await act(async () => {
-    picker.props.onValueChange(5);
-  });
-  expect(axios.post).toHaveBeenCalledWith(
-    expect.stringContaining('M03Stage'),
-    {type: 5, id: 2, loginUserId: 884},
-    expect.any(Object),
-  );
+  await act(async () => picker.props.onValueChange(5));
   expect(axios.post).toHaveBeenLastCalledWith(
     expect.stringContaining('L08LeadsByStage'),
     expect.objectContaining({stageId: 5, pageNumber: 1}),

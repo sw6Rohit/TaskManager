@@ -20,6 +20,7 @@ jest.mock('react-redux', () => ({
 }));
 jest.mock('axios', () => ({post: jest.fn()}));
 const version = '2026-07-01T03:20:53.867';
+const callDate = '2026-07-01T03:25:00.000Z';
 const page = {
   data: {
     isSuccess: true,
@@ -46,7 +47,8 @@ test.each([true, false])('saving handles API success=%s', async success => {
       <CallFeedbackModal
         call={{
           phoneNumber: '9990671539',
-          timestamp: Date.now(),
+          timestamp: Date.parse(callDate),
+          callSessionId: 'sim-18-1782876300000',
           duration: 10,
           callType: 'OUTGOING',
         }}
@@ -65,6 +67,7 @@ test.each([true, false])('saving handles API success=%s', async success => {
       leadId: 333,
       responseId: 52,
       expectedUpdatedAt: version,
+      callDate,
       actionBy: 884,
       manualFollowUpDateTime: expect.any(String),
       manualRemark: '',

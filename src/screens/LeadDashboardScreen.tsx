@@ -500,14 +500,15 @@ export default function LeadDashboardScreen() {
   ]);
 
   const openDialer = async (number: string, lead: any) => {
+    const leadId = Number(leadFieldValue(lead, ['leadid', 'id']));
+    const employeeId = String(user?.userId ?? '');
+    const attempt = employeeId && Number.isSafeInteger(leadId) && leadId > 0
+      ? await rememberLeadCall(employeeId, leadId, number).catch(() => null)
+      : null;
     try {
-      await rememberLeadCall(
-        Number(leadFieldValue(lead, ['leadid', 'id'])),
-        number,
-      );
       await Linking.openURL(`tel:${number}`);
     } catch {
-      await clearLeadCall();
+      if (attempt) await clearLeadCall(employeeId, attempt).catch(() => {});
       Alert.alert(
         'Unable to open dialer',
         'No phone app is available to call this number.',
@@ -923,6 +924,7 @@ export default function LeadDashboardScreen() {
                     </View>
                   ))}
 
+                  <Text style={styles.scopeNote}>Recording unavailable on this device</Text>
                   <View style={styles.cardActions}>
 
   {/* WhatsApp - Icon Only */}
@@ -961,7 +963,7 @@ export default function LeadDashboardScreen() {
     ]}
     onPress={() => {
       if (primaryNumber) {
-        openDialer(primaryNumber, item);
+        return openDialer(primaryNumber, item);
       }
     }}
   >
@@ -990,11 +992,6 @@ export default function LeadDashboardScreen() {
   const clientContact = String(primaryNumber || '').replace(/\D/g, '');
   const executiveEmailId = user?.email || 'abc@deetyasoft.com';
   const password = user?.email || 'abc@deetyasoft.com';
-
-    await rememberLeadCall(
-        Number(leadFieldValue(item, ['leadid', 'id'])),
-        clientContact,
-      );
 
   if (
     !Number.isFinite(leadId) ||
