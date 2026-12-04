@@ -120,7 +120,7 @@ const App = () => {
     <SafeAreaProvider>
       <NavigationContainer ref={navigationRef}>
         <Stack.Navigator
-          initialRouteName="Login"
+          initialRouteName="MainDrawer"
           screenOptions={{headerShown: false, animation: 'fade_from_bottom'}}>
           <Stack.Screen name="MainDrawer" component={DrawerNavigator} />
           <Stack.Screen name="DashBoardC" component={DashBoard} />

@@ -1,0 +1,106 @@
+{
+  "success": true,
+  "message": "Attendance history fetched successfully",
+  "data": [
+    {
+      "LogDateOnly": "30-11-2026",
+      "IsAgree": false,
+      "Status": "Present",
+      "InTime": "09:00 AM",
+      "OutTime": "05:30 PM",
+      "WH": "08:30",
+      "inlocation": "77.4538-28.7521",
+      "outlocation": "77.4538-28.7521"
+    },
+    {
+      "LogDateOnly": "29-11-2026",
+      "IsAgree": false,
+      "Status": "Weekly Off",
+      "InTime": null,
+      "OutTime": null,
+      "WH": null,
+      "inlocation": null,
+      "outlocation": null
+    },
+    {
+      "LogDateOnly": "28-11-2026",
+      "IsAgree": false,
+      "Status": "Correction Pending",
+      "InTime": "09:15 AM",
+      "OutTime": null,
+      "WH": null,
+      "inlocation": "77.4538-28.7521",
+      "outlocation": null
+    },
+    {
+      "LogDateOnly": "27-11-2026",
+      "IsAgree": false,
+      "Status": "Absent",
+      "InTime": null,
+      "OutTime": null,
+      "WH": "00:00",
+      "inlocation": null,
+      "outlocation": null
+    },
+    {
+      "LogDateOnly": "26-11-2026",
+      "IsAgree": false,
+      "Status": "Half Day",
+      "InTime": "09:05 AM",
+      "OutTime": "01:15 PM",
+      "WH": "04:10",
+      "inlocation": "77.4538-28.7521",
+      "outlocation": "77.4538-28.7521"
+    },
+    {
+      "LogDateOnly": "25-11-2026",
+      "IsAgree": true,
+      "Status": "Present",
+      "InTime": "08:55 AM",
+      "OutTime": "05:35 PM",
+      "WH": "08:40",
+      "inlocation": "77.4538-28.7521",
+      "outlocation": "77.4538-28.7521"
+    },
+    {
+      "LogDateOnly": "24-11-2026",
+      "IsAgree": true,
+      "Status": "Late Arrival",
+      "InTime": "10:20 AM",
+      "OutTime": "05:30 PM",
+      "WH": "07:10",
+      "inlocation": "77.4538-28.7521",
+      "outlocation": "77.4538-28.7521"
+    },
+    {
+      "LogDateOnly": "23-11-2026",
+      "IsAgree": true,
+      "Status": "Approved Leave",
+      "InTime": null,
+      "OutTime": null,
+      "WH": "00:00",
+      "inlocation": null,
+      "outlocation": null
+    },
+    {
+      "LogDateOnly": "22-11-2026",
+      "IsAgree": true,
+      "Status": "Weekly Off",
+      "InTime": null,
+      "OutTime": null,
+      "WH": null,
+      "inlocation": null,
+      "outlocation": null
+    },
+    {
+      "LogDateOnly": "21-11-2026",
+      "IsAgree": false,
+      "Status": "Missing Out Punch",
+      "InTime": "09:10 AM",
+      "OutTime": null,
+      "WH": null,
+      "inlocation": "77.4538-28.7521",
+      "outlocation": null
+    }
+  ]
+}

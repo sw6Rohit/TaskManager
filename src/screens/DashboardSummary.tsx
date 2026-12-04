@@ -233,66 +233,113 @@ const DashboardSummary = () => {
   function deg2rad(deg: number) {
     return deg * (Math.PI / 180);
   }
-  const getTmsStatus = async () => {
-    const userId = user.userInfo?.userId;
+ 
+const getTmsStatus = async () => {
+  const userId = user.userInfo?.userId;
 
-    const date = moment().format('YYYY-MM-DD');
-    console.log(date);
+  if (!userId) {
+    console.error('UserId not available');
+    return;
+  }
 
-    setLoading(true);
-    const tmsUrl = `http://61.246.33.108:8069/api/tms/status?userId=${userId}&date=${date}`;
-    const attendanceUrl = `https://studentapinew.university99.com/api/hrms/HRMS04GetLatestAttendanceStatus/getlateststatus`;
-    const checkLimit = `http://61.246.33.108:8069/api/tasks/check-limit?responsiblePersonId=${userId}`;
-    const completedCount = `http://61.246.33.108:8069/api/tasks/other/completed-count?responsiblePersonId=${userId}`;
+  const date = moment().format('YYYY-MM-DD');
 
-    try {
-      const [
-        tmsResponse,
-        attendanceResponse,
-        checkLimitRes,
-        completedCountRes,
-      ] = await Promise.all([
-        axiosRequest(tmsUrl, Constant.API_REQUEST_METHOD.GET),
-        axiosRequest(attendanceUrl, Constant.API_REQUEST_METHOD.POST,{"userId": userId}),
-        axiosRequest(checkLimit, Constant.API_REQUEST_METHOD.GET),
-        axiosRequest(
-          completedCount,
-          Constant.API_REQUEST_METHOD.GET,
-          {},
-          60000,
-        ),
-      ]).finally(() => {
-        console.log(attendanceResponse)
-        setLoading(false);
-      });
-      console.log(attendanceResponse);
+  const tmsUrl = `http://61.246.33.108:8069/api/tms/status?userId=100167&date=${date}`;
 
-      if (tmsResponse?.data) {
-        setTmsStatus(tmsResponse.data.TMSStatus);
-      }
+  const attendanceUrl =
+    'https://studentapinew.university99.com/api/hrms/HRMS04GetLatestAttendanceStatus/getlateststatus';
 
-      if (attendanceResponse?.data) {
-        setisMarked(attendanceResponse.data); // or whatever setter you're using
-      }
-      if (checkLimitRes.data) {
-        setIScheckLimit(checkLimitRes.data); // or whatever setter you're using
-      }
-      if (completedCountRes.data) {
-        setIsCompletedCount(completedCountRes.data);
-      }
-      setLoading(false);
-      return {
-        tmsStatus: tmsResponse.data.TMSStatus,
-        isMarked: attendanceResponse.data,
-        isCheckLimit: checkLimitRes.data,
-        completedCount: completedCountRes.data,
-      };
-    } catch (error) {
-      setLoading(false);
-      console.error('Error fetching TMS or Attendance status:', error);
-      // Optionally show an Alert here if needed
+  const checkLimit =
+    `http://61.246.33.108:8069/api/tasks/check-limit?responsiblePersonId=${userId}`;
+
+  const completedCount =
+    `http://61.246.33.108:8069/api/tasks/other/completed-count?responsiblePersonId=${userId}`;
+
+  setLoading(true);
+
+  try {
+    const [
+      tmsResponse,
+      attendanceResponse,
+      checkLimitRes,
+      completedCountRes,
+    ] = await Promise.all([
+      axiosRequest(
+        tmsUrl,
+        Constant.API_REQUEST_METHOD.GET,
+      ),
+      axiosRequest(
+        attendanceUrl,
+        Constant.API_REQUEST_METHOD.POST,
+        { userId: userId },
+      ),
+      axiosRequest(
+        checkLimit,
+        Constant.API_REQUEST_METHOD.GET,
+      ),
+      axiosRequest(
+        completedCount,
+        Constant.API_REQUEST_METHOD.GET,
+        {},
+        60000,
+      ),
+    ]);
+
+    // Debug complete API responses
+    console.log('TMS Response:', tmsResponse);
+    console.log('Attendance Response:', attendanceResponse);
+    console.log('Check Limit Response:', checkLimitRes);
+    console.log('Completed Count Response:', completedCountRes);
+
+    // Support both Axios response and direct response body
+    const tmsData = tmsResponse?.data ?? tmsResponse;
+    const attendanceData =
+      attendanceResponse?.data ?? attendanceResponse;
+    const limitData = checkLimitRes?.data ?? checkLimitRes;
+    const completedData =
+      completedCountRes?.data ?? completedCountRes;
+
+    const tmsStatus =
+      tmsData?.TMSStatus ?? tmsData?.tmsStatus ?? null;
+
+    console.log('Final TMS Status:', tmsStatus);
+
+    if (tmsStatus !== null) {
+      setTmsStatus(tmsStatus);
     }
-  };
+
+    if (attendanceData != null) {
+      setisMarked(attendanceData);
+    }
+
+    if (limitData != null) {
+      setIScheckLimit(limitData);
+    }
+
+    if (completedData != null) {
+      setIsCompletedCount(completedData);
+    }
+
+    return {
+      tmsStatus: tmsStatus,
+      isMarked: attendanceData,
+      isCheckLimit: limitData,
+      completedCount: completedData,
+    };
+
+  } catch (error) {
+    console.error(
+      'Error fetching TMS or Attendance status:',
+      error?.response?.data ?? error?.message ?? error,
+    );
+
+    return null;
+
+  } finally {
+    setLoading(false);
+  }
+};
+
 const checkCallLogPermissionAndNavigate = async () => {
   try {
     // Non-Android
@@ -496,11 +543,17 @@ Any Issue Call 9711612832/32 or email hr@atm.edu.in`,
   const onPressAttendance = async () => {
     // navigation.navigate('AttendanceScreen');
 
+    console.log(user?.userInfo?.entityTypeId);
+    
     if (user?.userInfo?.entityTypeId != 2) {
       navigation.navigate('AttendanceScreen');
     } else
       await getTmsStatus().then(tmsData => {
-        console.log(tmsData?.tmsStatus);
+        if (tmsData?.tmsStatus !== 'active') {
+            alertTmsInactive();
+            return;
+          }
+        // console.log(tmsData?.tmsStatus);
         const status = tmsData?.isMarked?.AttendanceStatus;
         const date = tmsData?.isMarked?.Date;
         console.log(status, date, user)
@@ -643,7 +696,8 @@ Any Issue Call 9711612832/32 or email hr@atm.edu.in`,
               <View style={{flexDirection: 'column'}}>
                 <TouchableOpacity
                   style={styles.requestBtn}
-                  onPress={() => checkCallLogPermissionAndNavigate()}>
+                  // onPress={() => checkCallLogPermissionAndNavigate()}
+                  >
                   {loading ? (
                     <ActivityIndicator />
                   ) : (

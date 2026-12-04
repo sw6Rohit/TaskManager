@@ -13,19 +13,14 @@ import java.util.concurrent.Future
 
 /** Reads call logs and performs HTTPS uploads without a React Native runtime. */
 class CallService : JobService() {
-    private var work: Future<*>? = null
-    private var active: JobParameters? = null
+    private val jobs = mutableMapOf<Int, Pair<JobParameters, Future<*>>>()
     private val handler = Handler(Looper.getMainLooper())
 
     override fun onStartJob(params: JobParameters): Boolean {
-        active = params
         Log.i("NativeCallSync", "Native background job started")
-        work = NativeCallSync.executor.submit {
+        val work = NativeCallSync.executor.submit {
             var retry = false
             try {
-                NativeCallSync.sync(applicationContext)
-                // Dialers may insert the completed row after the disconnect broadcast.
-                Thread.sleep(10000)
                 NativeCallSync.sync(applicationContext)
             } catch (error: InterruptedException) {
                 Thread.currentThread().interrupt()
@@ -34,37 +29,53 @@ class CallService : JobService() {
                 Log.w("NativeCallSync", "Upload failed: ${error.javaClass.simpleName}: ${error.message}")
             } finally {
                 handler.post {
-                    if (active === params) {
-                        active = null
+                    if (jobs[params.jobId]?.first === params) {
+                        jobs.remove(params.jobId)
                         jobFinished(params, retry)
                     }
                 }
             }
         }
+        jobs.put(params.jobId, params to work)?.second?.cancel(true)
         return true
     }
 
     override fun onStopJob(params: JobParameters): Boolean {
-        active = null
-        work?.cancel(true)
+        jobs.remove(params.jobId)?.second?.cancel(true)
         return true
     }
 
     override fun onDestroy() {
-        active = null
-        work?.cancel(true)
+        jobs.values.forEach { it.second.cancel(true) }
+        jobs.clear()
         super.onDestroy()
     }
 
     companion object {
+        private const val CALL_JOB = 4101
+        private const val PERIODIC_JOB = 4102
+
+        @Synchronized
         @JvmStatic fun schedule(context: Context) {
             val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
-            val job = JobInfo.Builder(4101, ComponentName(context, CallService::class.java))
-                .setMinimumLatency(5000L)
-                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+            if (scheduler.getPendingJob(CALL_JOB) != null) return
+            val job = JobInfo.Builder(CALL_JOB, ComponentName(context, CallService::class.java))
+                .setMinimumLatency(10000L)
                 .setBackoffCriteria(30000L, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
                 .build()
             Log.i("NativeCallSync", "Schedule result=${scheduler.schedule(job)}")
+        }
+
+        @Synchronized
+        fun schedulePeriodic(context: Context) {
+            val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
+            if (scheduler.getPendingJob(PERIODIC_JOB) != null) return
+            val job = JobInfo.Builder(PERIODIC_JOB, ComponentName(context, CallService::class.java))
+                .setPeriodic(15 * 60 * 1000L)
+                .setPersisted(true)
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                .build()
+            Log.i("NativeCallSync", "Periodic schedule result=${scheduler.schedule(job)}")
         }
     }
 }

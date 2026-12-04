@@ -144,7 +144,7 @@ const CallAnalyticsScreen = () => {
 
       setStats(data);
 
-      const userId = user.userInfo?.AgentId || user.userInfo?.linkId;
+      const userId = user.userInfo?.linkId || user.userInfo?.AgentId;
 
       await syncCallLogsOnce(userId);
     };
