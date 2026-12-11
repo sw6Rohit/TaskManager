@@ -62,12 +62,12 @@ const AttendanceScreen = () => {
   const [cameraPosition, setCameraPosition] = useState<'back' | 'front'>(
     'front',
   );
-  const [tmsStatus, setTmsStatus] = useState<'active' | 'inactive'>('inactive');
-  const [isMarked, setisMarked] = useState<any>('Not Marked');
-  const [isCompletedCount, setIsCompletedCount] = useState<any>({});
-  const [IscheckLimit, setIScheckLimit] = useState<any>({});
-  const device = useCameraDevice(cameraPosition);
-  const isCameraReady = hasPermission && device;
+const frontDevice = useCameraDevice('front');
+const backDevice = useCameraDevice('back');
+
+const device = frontDevice ?? (__DEV__ ? backDevice : undefined);
+const isCameraReady = hasPermission && !!device;
+
   const navigation = useNavigation();
   const [loading, setLoading] = useState(false);
   const [capturedImage, setCapturedImage] = useState<string | null>(null);
@@ -76,12 +76,12 @@ const AttendanceScreen = () => {
   const viewShotRef = useRef<any>(null);
 
   const cameraRef = useRef<Camera>(null);
+  const submittingRef = useRef(false);
   const dispatch = useDispatch();
 
   const [ipAddress, setIpAddress] = useState<string | null>(null);
 
   useEffect(() => {
-    console.log(user);
     const fetchIPAddress = async () => {
       const state = await NetInfo.fetch();
       setIpAddress(state.details?.ipAddress || null);
@@ -89,7 +89,6 @@ const AttendanceScreen = () => {
 
     fetchIPAddress();
     getGeofence();
-    getTmsStatus();
   }, []);
 
   const [deviceId, setDeviceId] = useState('');
@@ -189,8 +188,6 @@ const AttendanceScreen = () => {
       );
 
       if (data?.isSuccess && data?.data?.length > 0) {
-        console.log('Geofence Response:', data.data);
-
         setOfficeLatLong(data.data);
 
         // Pass data directly to avoid state timing issue
@@ -217,16 +214,10 @@ const AttendanceScreen = () => {
     const latitude = Number(officeLatLong[0]?.Latitude);
     const longitude = Number(officeLatLong[0]?.Longitude);
 
-    console.log('Office Lat Long:', latitude, longitude);
-
     if (
       !Number.isFinite(latitude) ||
       !Number.isFinite(longitude)
     ) {
-      console.log(
-        'Invalid Office Coordinates:',
-        officeLatLong[0],
-      );
       return;
     }
 
@@ -234,8 +225,6 @@ const AttendanceScreen = () => {
       latitude,
       longitude,
     );
-
-    console.log('Office Address:', addressResponse);
 
     setOfficeAddress(
       addressResponse?.fullAddress || 'Office location not available',
@@ -248,50 +237,37 @@ const AttendanceScreen = () => {
 };
 
   const getTmsStatus = async () => {
-    const userId = user.userInfo?.userId;
-    const date = moment().format('YYYY-MM-DD');
-
-    const tmsUrl = `http://61.246.33.108:8069/api/tms/status?userId=${userId}&date=${date}`;
-    const attendanceUrl = `http://61.246.33.108:8069/api/attendance/latest?userId=${userId}`;
-    const checkLimit = `http://61.246.33.108:8069/api/tasks/check-limit?responsiblePersonId=${userId}`;
-    const completedCount = `http://61.246.33.108:8069/api/tasks/other/completed-count?responsiblePersonId=${userId}`;
-
-    try {
-      const [
-        tmsResponse,
-        attendanceResponse,
-        checkLimitRes,
-        completedCountRes,
-      ] = await Promise.all([
-        axiosRequest(tmsUrl, Constant.API_REQUEST_METHOD.GET),
-        axiosRequest(attendanceUrl, Constant.API_REQUEST_METHOD.GET),
-        axiosRequest(checkLimit, Constant.API_REQUEST_METHOD.GET),
-        axiosRequest(
-          completedCount,
-          Constant.API_REQUEST_METHOD.GET,
-          {},
-          25000,
-        ),
-      ]);
-
-      if (tmsResponse?.data) {
-        setTmsStatus(tmsResponse.data.TMSStatus);
-      }
-
-      if (attendanceResponse?.data) {
-        setisMarked(attendanceResponse.data); // or whatever setter you're using
-      }
-      if (checkLimitRes.data) {
-        setIScheckLimit(checkLimitRes.data); // or whatever setter you're using
-      }
-      if (completedCountRes.data) {
-        setIsCompletedCount(completedCountRes.data);
-      }
-      console.log(completedCountRes, attendanceResponse);
-    } catch (error) {
-      console.error('Error fetching TMS or Attendance status:', error);
-      // Optionally show an Alert here if needed
+    const userId = Number(user.userInfo?.userId);
+    if (!Number.isInteger(userId) || userId <= 0) {
+      throw new Error('Invalid UserId.');
     }
+
+    const response = await axiosRequest(
+      'https://studentapinew.university99.com/api/hrms/HRMS03GetUserTMSStatus/getstatus',
+      Constant.API_REQUEST_METHOD.POST,
+      {
+        userId,
+        date: moment().utcOffset(330).format('YYYY-MM-DD[T]00:00:00'),
+      },
+      60000,
+    );
+
+    const body = response?.data ?? response;
+    const result = body?.data ?? body;
+    const record = Array.isArray(result) ? result[0] : result;
+    if (response?.isSuccess === false || body?.isSuccess === false ||
+        !record || Number(record.UserId) !== userId) {
+      throw new Error(body?.message || 'Unable to verify TMS status.');
+    }
+
+    const status = String(record.Status ?? '').trim().toLowerCase();
+    const tmsStatus = String(record.TMSStatus ?? '').trim().toLowerCase();
+    if (!['success', 'error'].includes(status) ||
+        !['active', 'inactive'].includes(tmsStatus)) {
+      throw new Error('Invalid TMS validation response.');
+    }
+
+    return {...record, Status: status, TMSStatus: tmsStatus};
   };
 
   const capturePhoto = async () => {
@@ -350,43 +326,47 @@ const AttendanceScreen = () => {
     }
   };
   const addcapturePhoto = async () => {
-    // if (isMarked != 'Not Marked') {
-    //   console.log(IscheckLimit, isCompletedCount);
-    //   if (tmsStatus === 'inactive') {
-    //     Alert.alert('Please Fill Your Todays Task First');
-    //     return;
-    //   }
-    //   if (isCompletedCount?.completedTaskCount > 0) {
-    //     Alert.alert(isCompletedCount?.message);
-    //     return;
-    //   }
-    //   if (IscheckLimit?.maxPendingLimit > IscheckLimit?.pendingTaskCount) {
-    //     Alert.alert(IscheckLimit?.message);
-    //     return;
-    //   }
-    // }
+    if (submittingRef.current || shareButton) return;
+    submittingRef.current = true;
     setLoading(true);
+    try {
+      if (!photoPath || !capturedImage) {
+        Alert.alert('Attendance', 'Please capture your photo first.');
+        return;
+      }
 
-    if (!distance[0]?.isWithinRadius && user?.userInfo?.entityTypeId != 1) {
-      Alert.alert(
-        'Location Alert',
-        `🚨 Please mark your attendance inside the office.\nYou are currently 👉 ${distance[0]?.distance?.toFixed(
-          2,
-        )} meters away.`,
-        [
-          {
-            text: 'OK',
-            onPress: () => navigation.goBack(),
-          },
-        ],
-        {cancelable: false},
-      );
+      // if (Number(user?.userInfo?.entityTypeId) === 2) {
+      //   const tms = await getTmsStatus();
+      //   if (tms.Status !== 'success') {
+      //     Alert.alert('TMS Validation', tms.Message || 'TMS validation failed.');
+      //     return;
+      //   }
+      //   if (tms.TMSStatus !== 'active') {
+      //     Alert.alert('TMS Inactive', 'Please fill your TMS before marking attendance.');
+      //     return;
+      //   }
+      // }
 
-      return;
-    }
+      if (Number(user?.userInfo?.entityTypeId) !== 1) {
+        const offices = await getDistancefromOffice();
+        if (!offices.some((office: any) => office.isWithinRadius)) {
+          const nearest = offices[0]?.distance;
+          Alert.alert(
+            'Location Alert',
+            Number.isFinite(nearest)
+              ? `Please mark your attendance inside the office. You are ${nearest.toFixed(2)} meters away.`
+              : 'Unable to verify your office location. Please try again.',
+          );
+          return;
+        }
+      }
 
-    findCoordinates().then(async (coordinates: any) => {
-      const {coords} = coordinates;
+      const coordinates: any = await findCoordinates();
+      const coords = coordinates?.coords;
+      if (!Number.isFinite(coords?.latitude) || !Number.isFinite(coords?.longitude)) {
+        Alert.alert('Location Alert', 'Unable to verify your current location.');
+        return;
+      }
 
       const param = {
         images: capturedImage || '',
@@ -413,42 +393,31 @@ const AttendanceScreen = () => {
 
         entityTypeId: user?.userInfo?.entityTypeId || 0,
       };
-      // console.log(param);
-
-      await axiosRequest(
+      const {data} = await axiosRequest(
         'https://studentapinew.university99.com/api/hrms/HRMS05Attendance/insertattendance',
         Constant.API_REQUEST_METHOD.POST,
         param,
-      )
-        .then(({data}) => {
-          console.log('Attendance Response:', data);
+      );
 
-          if (data?.isSuccess) {
-            setShareButton(true);
-
-            showMessage({
-              message: data?.message || 'Attendance marked successfully',
-              type: 'success',
-            });
-          } else {
-            showMessage({
-              message: data?.message || 'Failed to mark attendance',
-              type: 'danger',
-            });
-          }
-        })
-        .catch(error => {
-          console.log(error);
-
-          showMessage({
-            message: 'Unable to mark attendance',
-            type: 'danger',
-          });
-        })
-        .finally(() => {
-          setLoading(false);
+      if (data?.isSuccess) {
+        setShareButton(true);
+        showMessage({
+          message: data?.message || 'Attendance marked successfully',
+          type: 'success',
         });
-    });
+      } else {
+        showMessage({
+          message: data?.message || 'Failed to mark attendance',
+          type: 'danger',
+        });
+      }
+    } catch (error: any) {
+      console.error('Attendance validation or submission error:', error);
+      Alert.alert('Attendance', 'Unable to verify or mark attendance. Please try again.');
+    } finally {
+      submittingRef.current = false;
+      setLoading(false);
+    }
   };
 
   const getDistancefromOffice = async (geofenceData = officeLatLong) => {
@@ -630,8 +599,9 @@ const AttendanceScreen = () => {
                     </TouchableOpacity>
                     <TouchableOpacity
                       style={styles.okButton}
-                      onPress={addcapturePhoto}>
-                      <Text style={styles.controlIcon}>✔ OK</Text>
+                      disabled={loading || shareButton}
+                       onPress={addcapturePhoto}>
+                      <Text style={styles.controlIcon}>{loading ? 'Processing...' : '✔ OK'}</Text>
                     </TouchableOpacity>
                     {/* <TouchableOpacity style={styles.whatsappButton} onPress={shareOnWhatsApp}>
                          <Text style={styles.controlIcon}>📤 WhatsApp</Text>

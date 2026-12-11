@@ -31,7 +31,7 @@ type AttendanceRecord = {
 
 import sampleAttendance from '../mock/attendanceHistory.json';
 
-const USE_MOCK_DATA = true;
+const USE_MOCK_DATA = false;
 
 const attendanceDate = (item: AttendanceRecord) =>
   moment(item.LogDateOnly, 'DD-MM-YYYY', true);

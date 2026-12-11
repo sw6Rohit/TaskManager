@@ -20,6 +20,9 @@ import {
   PermissionsAndroid,
   Linking,
   Platform,
+  Modal,
+  SectionList,
+  useWindowDimensions,
 } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import {axiosRequest} from '../utils/ApiRequest';
@@ -37,12 +40,68 @@ import {showMessage} from 'react-native-flash-message';
 import { requestCallLogPermission } from '../components/CallLogService';
 
 const DashboardSummary = () => {
+  const {height: windowHeight} = useWindowDimensions();
+  const taskModalHeight = Math.max(260, Math.min(windowHeight * 0.82, windowHeight - 56));
   const user = useSelector((state: RootState) => state?.user);
   const taskMaster = useSelector((state: RootState) => state.user.taskMaster);
   const navigation = useNavigation();
   const dispatch = useDispatch();
   const [showWelcomeModal, setShowWelcomeModal] = React.useState(true);
   const [tmsStatus, setTmsStatus] = useState<any>(null);
+  const [taskModalVisible, setTaskModalVisible] = useState(false);
+  const [pendingTasks, setPendingTasks] = useState<any[]>([]);
+  const taskModalResolver = React.useRef<((value: boolean) => void) | null>(null);
+  const today = moment().utcOffset(330).format('YYYY-MM-DD');
+  const isDueToday = (task: any) =>
+    typeof task.finishDatetime === 'string' &&
+    moment(task.finishDatetime.slice(0, 10), 'YYYY-MM-DD', true).isSame(moment(today, 'YYYY-MM-DD'), 'day');
+  const isOverdue = (task: any) =>
+    !!task.finishDatetime && moment(task.finishDatetime.slice(0, 10), 'YYYY-MM-DD', true).isBefore(moment(today, 'YYYY-MM-DD'), 'day');
+  const sortedTasks = [...pendingTasks].sort((a, b) => {
+    const dateValue = (task: any) => {
+      const date = task.finishDatetime ? moment(task.finishDatetime) : null;
+      return date?.isValid() ? date.valueOf() : Number.MAX_SAFE_INTEGER;
+    };
+    return dateValue(a) - dateValue(b);
+  });
+  const todayTasks = sortedTasks.filter(isDueToday);
+  const minimumTaskPoints = 200;
+  const todayActualPoints = todayTasks.reduce((total, task) => {
+    const points = Number(task.actualPoint ?? 0);
+    return total + (Number.isFinite(points) ? points : 0);
+  }, 0);
+  const remainingTaskPoints = Math.max(0, minimumTaskPoints - todayActualPoints);
+  const taskPointsWarning = `You have taken tasks worth only ${todayActualPoints} points today. Please take tasks worth a minimum of ${minimumTaskPoints} points. Otherwise, you will not be able to mark evening attendance. Additional points required: ${remainingTaskPoints}.`;
+  const continueTaskModal = () => {
+    if (remainingTaskPoints > 0) {
+      Alert.alert('Minimum Task Points Required', taskPointsWarning, [
+        {text: 'Cancel', style: 'cancel', onPress: () => closeTaskModal(false)},
+        {text: 'OK', onPress: () => closeTaskModal(true)},
+      ], {cancelable: false});
+      return;
+    }
+    closeTaskModal(true);
+  };
+  const otherPendingTasks = sortedTasks.filter(task => !isDueToday(task));
+  const overdueCount = pendingTasks.filter(isOverdue).length;
+  const openTaskModal = (tasks: any[]): Promise<boolean> => {
+    setPendingTasks(tasks);
+    return new Promise(resolve => {
+      taskModalResolver.current = resolve;
+      setTaskModalVisible(true);
+    });
+  };
+  const closeTaskModal = (proceed: boolean) => {
+    setTaskModalVisible(false);
+    const resolve = taskModalResolver.current;
+    taskModalResolver.current = null;
+    resolve?.(proceed);
+  };
+  useEffect(() => () => {
+    taskModalResolver.current?.(false);
+    taskModalResolver.current = null;
+  }, []);
+
   const isFocused = useIsFocused();
   const route = useRoute();
   const callPermissionsRequested = React.useRef(false);
@@ -53,40 +112,22 @@ const DashboardSummary = () => {
       console.warn('[Dashboard] Unable to request call permissions');
     });
   }, [isFocused, user.userInfo]);
-  const userId = user.userInfo?.userId;
   const showCallAnalytics = false ;// ['884', '907'].includes(String(userId));
-  const date = moment().format('YYYY-MM-DD');
   const [attendanceAgreementShown, setAttendanceAgreementShown] =
     useState(false);
   const [isMarked, setisMarked] = useState<any>({
     In_Time: '00:00:00.0000000',
     Out_Time: '00:00:00.0000000',
   });
-  const [isCompletedCount, setIsCompletedCount] = useState<any>({});
-  const [IscheckLimit, setIScheckLimit] = useState<any>({});
   const [loading, setLoading] = useState<any>(false);
 
 
-  const tmsUrl = `http://61.246.33.108:8069/api/tms/status?userId=${userId}&date=${date}`;
-  const attendanceUrl = `http://61.246.33.108:8069/api/attendance/latest?userId=${userId}`;
-
-  // useEffect(() => {
-  //   getTmsStatus();
-  // }, []);
-
-  const fetchTmsStatus = async () => {
-    const {data} = await axiosRequest(tmsUrl, Constant.API_REQUEST_METHOD.GET);
-    const attendance = await axiosRequest(
-      attendanceUrl,
-      Constant.API_REQUEST_METHOD.GET,
-    );
-    setTmsStatus(data?.TMSStatus);
-    setisMarked(attendance?.data);
-    console.log(data);
-  };
+  const tmsUrl =  'https://studentapinew.university99.com/api/hrms/HRMS03GetUserTMSStatus/getstatus';
+  const attendanceUrl =
+    'https://studentapinew.university99.com/api/hrms/HRMS04GetLatestAttendanceStatus/getlateststatus';
 
   useEffect(() => {
-    getProjectList();
+    // getProjectList();
     getAttendanceList();
     getDistancefromOffice();
   }, []);
@@ -138,7 +179,6 @@ const DashboardSummary = () => {
       ).then(({data}) => {
         if(data?.isSuccess)
           setisMarked(data?.data[0])
-        console.log(data?.data[0]);
       });
     } catch (error) {
       console.log(error);
@@ -235,109 +275,51 @@ const DashboardSummary = () => {
   }
  
 const getTmsStatus = async () => {
-  const userId = user.userInfo?.userId;
-
-  if (!userId) {
-    console.error('UserId not available');
-    return;
-  }
-
-  const date = moment().format('YYYY-MM-DD');
-
-  const tmsUrl = `http://61.246.33.108:8069/api/tms/status?userId=100167&date=${date}`;
-
-  const attendanceUrl =
-    'https://studentapinew.university99.com/api/hrms/HRMS04GetLatestAttendanceStatus/getlateststatus';
-
-  const checkLimit =
-    `http://61.246.33.108:8069/api/tasks/check-limit?responsiblePersonId=${userId}`;
-
-  const completedCount =
-    `http://61.246.33.108:8069/api/tasks/other/completed-count?responsiblePersonId=${userId}`;
-
-  setLoading(true);
-
+  const userId = Number(user.userInfo?.userId);
+  if (!Number.isInteger(userId) || userId <= 0) return null;
   try {
-    const [
-      tmsResponse,
-      attendanceResponse,
-      checkLimitRes,
-      completedCountRes,
-    ] = await Promise.all([
-      axiosRequest(
-        tmsUrl,
-        Constant.API_REQUEST_METHOD.GET,
-      ),
-      axiosRequest(
-        attendanceUrl,
-        Constant.API_REQUEST_METHOD.POST,
-        { userId: userId },
-      ),
-      axiosRequest(
-        checkLimit,
-        Constant.API_REQUEST_METHOD.GET,
-      ),
-      axiosRequest(
-        completedCount,
-        Constant.API_REQUEST_METHOD.GET,
-        {},
-        60000,
-      ),
-    ]);
-
-    // Debug complete API responses
-    console.log('TMS Response:', tmsResponse);
-    console.log('Attendance Response:', attendanceResponse);
-    console.log('Check Limit Response:', checkLimitRes);
-    console.log('Completed Count Response:', completedCountRes);
-
-    // Support both Axios response and direct response body
-    const tmsData = tmsResponse?.data ?? tmsResponse;
-    const attendanceData =
-      attendanceResponse?.data ?? attendanceResponse;
-    const limitData = checkLimitRes?.data ?? checkLimitRes;
-    const completedData =
-      completedCountRes?.data ?? completedCountRes;
-
-    const tmsStatus =
-      tmsData?.TMSStatus ?? tmsData?.tmsStatus ?? null;
-
-    console.log('Final TMS Status:', tmsStatus);
-
-    if (tmsStatus !== null) {
-      setTmsStatus(tmsStatus);
-    }
-
-    if (attendanceData != null) {
-      setisMarked(attendanceData);
-    }
-
-    if (limitData != null) {
-      setIScheckLimit(limitData);
-    }
-
-    if (completedData != null) {
-      setIsCompletedCount(completedData);
-    }
-
-    return {
-      tmsStatus: tmsStatus,
-      isMarked: attendanceData,
-      isCheckLimit: limitData,
-      completedCount: completedData,
-    };
-
-  } catch (error) {
-    console.error(
-      'Error fetching TMS or Attendance status:',
-      error?.response?.data ?? error?.message ?? error,
+    const response = await axiosRequest(
+      tmsUrl,
+      Constant.API_REQUEST_METHOD.POST,
+      {userId, date: moment().utcOffset(330).format('YYYY-MM-DD[T]00:00:00')},
+      60000,
     );
-
+    console.log(response?.data);
+    
+    const body = response?.data;
+    const result = body?.data;
+    const record = Array.isArray(result) ? result[0] : result;
+    if (response?.isSuccess === false || body?.isSuccess === false || !record || Number(record.UserId) !== userId) {
+      throw new Error('Invalid TMS status response');
+    }
+    const status = String(record.TMSStatus ?? '').trim().toLowerCase();
+    const checkStatus = String(record.Status ?? '').trim().toLowerCase();
+    if (!['active', 'inactive'].includes(status) || !['success', 'error'].includes(checkStatus)) {
+      throw new Error('Invalid TMS status or validation result');
+    }
+    setTmsStatus(status);
+    return {...record, TMSStatus: status, Status: checkStatus, pendingTasks: Array.isArray(body?.pendingTasks) ? body.pendingTasks : []};
+  } catch (error: any) {
+    console.error('TMS Status Error:', error?.response?.data ?? error?.message ?? error);
+    setTmsStatus(null);
     return null;
-
-  } finally {
-    setLoading(false);
   }
+};
+
+const getLatestAttendanceStatus = async () => {
+  const response = await axiosRequest(
+    attendanceUrl,
+    Constant.API_REQUEST_METHOD.POST,
+    {userId: Number(user.userInfo?.userId)},
+  );
+  const body = response?.data ?? response;
+  const result = body?.data ?? body;
+  const record = Array.isArray(result) ? result[0] : result;
+  if (response?.isSuccess === false || body?.isSuccess === false || !record?.AttendanceStatus) {
+    throw new Error('Unable to verify latest attendance status');
+  }
+  setisMarked(record);
+  return record;
 };
 
 const checkCallLogPermissionAndNavigate = async () => {
@@ -494,15 +476,6 @@ const showCallLogSettingsAlert = () => {
     {id: '3', label: 'Lead Entry', icon: 'checkbook', color: '#D97706', nav: 'StudentRegistration'},
   ];
 
-  const hasPendingLimitIssue = tmsData =>
-    tmsData?.isCheckLimit?.maxPendingLimit >
-    tmsData?.isCheckLimit?.pendingTaskCount;
-
-  const showPendingLimitAlert = tmsData =>
-    Alert.alert(tmsData?.isCheckLimit?.message);
-
-  const isToday = date =>
-    moment(date).format('DD-MM-YYYY') === moment().format('DD-MM-YYYY');
 
   const navigateAttendance = () => navigation.navigate('AttendanceScreen');
 
@@ -521,15 +494,6 @@ Kindly fill TMS and then Mark Attendance again
 Any Issue Call 9711612832/32 or email hr@atm.edu.in`,
     );
 
-  const alertNoCompletedTask = agentName =>
-    Alert.alert(
-      'Alert',
-      `Dear ${agentName}, you cannot mark evening attendance
-without approval of completed tasks from your team leader
-
-Any Issue Call 9711612832/32 or email hr@atm.edu.in`,
-    );
-
   const alertUnknownStatus = date =>
     Alert.alert(
       `Got Unknown status of attendance Date ${moment(date).format(
@@ -540,80 +504,57 @@ Any Issue Call 9711612832/32 or email hr@atm.edu.in`,
       [{text: 'OK', onPress: navigateAttendance}],
     );
 
+  const attendanceRequestInProgress = React.useRef(false);
   const onPressAttendance = async () => {
-    // navigation.navigate('AttendanceScreen');
-
-    console.log(user?.userInfo?.entityTypeId);
-    
     if (user?.userInfo?.entityTypeId != 2) {
-      navigation.navigate('AttendanceScreen');
-    } else
-      await getTmsStatus().then(tmsData => {
-        if (tmsData?.tmsStatus !== 'active') {
-            alertTmsInactive();
-            return;
-          }
-        // console.log(tmsData?.tmsStatus);
-        const status = tmsData?.isMarked?.AttendanceStatus;
-        const date = tmsData?.isMarked?.Date;
-        console.log(status, date, user)
-        // return;
-        const isTodayMarked = isToday(date);
+      navigateAttendance();
+      return;
+    }
+    if (attendanceRequestInProgress.current) return;
+    attendanceRequestInProgress.current = true;
+    setLoading(true);
+    try {
+      const tmsData = await getTmsStatus();
+      if (!tmsData) {
+        Alert.alert('Attendance', 'Unable to verify TMS status. Please try again.');
+        return;
+      }
+      if (!(await openTaskModal(tmsData.pendingTasks))) return;
+      if (tmsData.Status !== 'success') {
+        Alert.alert('TMS Validation', tmsData.Message || 'TMS validation failed.');
+        return;
+      }
+      const attendance = await getLatestAttendanceStatus();
+      const status = attendance.AttendanceStatus;
 
-        // ✅ Morning + Evening marked
-        if (status === 'Morning and Evening' && isTodayMarked) {
-          alertAlreadyMarked();
-          return;
-        }
+      const isToday = moment(attendance?.Date).isSame(moment(), 'day');
 
-        // ✅ Morning only
-        if (status === 'Morning Only' && isTodayMarked) {
-          if (tmsData?.tmsStatus !== 'active') {
-            alertTmsInactive();
-            return;
-          }
-
-          // if (tmsData?.completedCount?.completedTaskCount <= 0) {
-          //   alertNoCompletedTask(user?.userInfo?.AgentName);
-          //   return;
-          // }
-
-          // if (hasPendingLimitIssue(tmsData)) {
-          //   showPendingLimitAlert(tmsData);
-          //   return;
-          // }
-
-          navigateAttendance();
-          return;
-        }
-
-        // ✅ Unknown status
-        if (status === 'Unknown') {
-          alertUnknownStatus(date);
-          return;
-        }
-
-        // ✅ Not marked or different date
-        if (status === 'Not Marked' || !isTodayMarked) {
-          if (tmsData?.tmsStatus === 'inactive') {
-            alertTmsInactive();
-          }
-
-          // if (tmsData?.completedCount?.completedTaskCount > 0) {
-          //   alertNoCompletedTask(user?.userInfo?.AgentName);
-          // }
-
-          // if (hasPendingLimitIssue(tmsData)) {
-          //   showPendingLimitAlert(tmsData);
-          // }
-
-          navigateAttendance();
-          return;
-        }
-
-        // ✅ Default
+      if(!isToday)
+      {
         navigateAttendance();
-      });
+      }
+      else{
+        if (tmsData.TMSStatus !== 'active') {
+        alertTmsInactive();
+        return;
+      }
+      if (status === 'Morning and Evening' && isToday) {
+        alertAlreadyMarked();
+        return;
+      }
+      if (status === 'Unknown') {
+        alertUnknownStatus(attendance?.Date);
+        return;
+      }
+      navigateAttendance();
+      }
+    } catch (error: any) {
+      console.error('Attendance Status Error:', error?.response?.data ?? error?.message ?? error);
+      Alert.alert('Attendance', 'Unable to verify attendance status. Please try again.');
+    } finally {
+      attendanceRequestInProgress.current = false;
+      setLoading(false);
+    }
   };
 
   const IconCard = ({icon, label, color, nav}: any) => (
@@ -626,6 +567,91 @@ Any Issue Call 9711612832/32 or email hr@atm.edu.in`,
   );
   
   return (
+    <>
+          <Modal visible={taskModalVisible} transparent animationType="fade" statusBarTranslucent={false} navigationBarTranslucent={false} onRequestClose={() => closeTaskModal(false)}>
+            <View style={styles.taskOverlay}>
+              <View style={[styles.taskModal, {height: taskModalHeight, maxHeight: taskModalHeight}]}>
+                <View style={styles.taskHeader}>
+                  <View style={{flex: 1}}>
+                    <Text style={styles.taskHeading}>Your Pending Tasks</Text>
+                    <Text style={styles.taskMuted}>{moment(today, 'YYYY-MM-DD').format('dddd, DD MMMM YYYY')}</Text>
+                  </View>
+                  <TouchableOpacity onPress={() => closeTaskModal(false)} accessibilityLabel="Close tasks">
+                    <Icon name="close" size={25} color="#475569" />
+                  </TouchableOpacity>
+                </View>
+                <SectionList
+                  style={styles.taskList}
+                  contentContainerStyle={{paddingBottom: 8}}
+                  nestedScrollEnabled
+                  showsVerticalScrollIndicator
+                  ListHeaderComponent={
+                    <View>
+                <View style={styles.taskSummary}>
+                  {[
+                    {label: 'Total Pending', count: pendingTasks.length, color: '#334155'},
+                    {label: 'Overdue', count: overdueCount, color: '#DC2626'},
+                    {label: 'Due Today', count: todayTasks.length, color: '#2563EB'},
+                  ].map(item => (
+                    <View key={item.label} style={styles.taskStat}>
+                      <Text style={[styles.taskNumber, {color: item.color}]}>{item.count}</Text>
+                      <Text style={styles.taskMuted}>{item.label}</Text>
+                    </View>
+                  ))}
+                </View>
+                <View style={[styles.taskPointsBox, {backgroundColor: remainingTaskPoints > 0 ? '#FEF2F2' : '#F0FDF4'}]}>
+                  <Text style={[styles.taskTitle, {color: remainingTaskPoints > 0 ? '#B91C1C' : '#15803D'}]}>
+                    Today's Points: {todayActualPoints} / {minimumTaskPoints}
+                  </Text>
+                  <Text style={{fontSize: 13, color: remainingTaskPoints > 0 ? '#B91C1C' : '#15803D'}}>
+                    {remainingTaskPoints > 0 ? taskPointsWarning : 'Minimum task points requirement met.'}
+                  </Text>
+                </View>
+                    </View>
+                  }
+                  sections={[
+                    {title: 'Pending Tasks', data: otherPendingTasks},
+                    {title: 'Today Tasks', data: todayTasks},
+                  ]}
+                  stickySectionHeadersEnabled={false}
+                  keyExtractor={(item, index) => `${item.taskId}-${index}`}
+                  renderSectionHeader={({section}) => (
+                    <Text style={styles.taskSection}>{section.title} ({section.data.length})</Text>
+                  )}
+                  renderSectionFooter={({section}) => section.data.length === 0 ? (
+                    <Text style={styles.taskEmpty}>No {section.title.toLowerCase()}.</Text>
+                  ) : null}
+                  renderItem={({item}) => {
+                    const dueToday = isDueToday(item);
+                    const overdue = isOverdue(item);
+                    const color = dueToday ? '#2563EB' : overdue ? '#DC2626' : '#64748B';
+                    const due = item.finishDatetime ? moment(item.finishDatetime) : null;
+                    return (
+                      <View style={[styles.taskItem, {borderLeftColor: color}]}>
+                        <View style={styles.taskHeader}>
+                          <Text style={styles.taskMuted}>#{item.taskId}</Text>
+                          <Text style={{color, fontSize: 12, fontWeight: '600'}}>{dueToday ? 'Due Today' : overdue ? 'Overdue' : item.TaskStageName}</Text>
+                        </View>
+                        <Text style={styles.taskTitle}>{item.taskTitle}</Text>
+                        <Text style={styles.taskMuted}>{item.categoryName}</Text>
+                        <Text style={styles.taskMuted}>Due: {due?.isValid() ? due.format('DD MMM YYYY, hh:mm A') : 'Not specified'}</Text>
+                        <View style={styles.taskHeader}>
+                          <Text style={styles.taskMuted}>Points: {item.actualPoint ?? 0}</Text>
+                          <Text style={{color: '#DC2626', fontSize: 12}}>Lost: {Math.abs(Number(item.losePoint ?? 0))}</Text>
+                          <Text style={styles.taskMuted}>Progress: {item.taskProgressPerc ?? 0}%</Text>
+                        </View>
+                      </View>
+                    );
+                  }}
+                />
+                <View style={styles.taskFooter}>
+                  <TouchableOpacity style={styles.taskContinue} onPress={continueTaskModal} activeOpacity={0.8} accessibilityRole="button" accessibilityLabel="Continue to attendance">
+                    <Text style={{color: '#fff', fontWeight: '700', fontSize: 16}}>Continue</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </View>
+          </Modal>
     <FlatList
       data={[1]} // dummy data
       renderItem={() => null}
@@ -638,6 +664,8 @@ Any Issue Call 9711612832/32 or email hr@atm.edu.in`,
             userName={user?.userInfo?.userName}
             apiData={tmsStatus}
           />
+
+
 
           <StatusBar hidden={true} />
           <View style={styles.headerContainer}>
@@ -696,7 +724,8 @@ Any Issue Call 9711612832/32 or email hr@atm.edu.in`,
               <View style={{flexDirection: 'column'}}>
                 <TouchableOpacity
                   style={styles.requestBtn}
-                  // onPress={() => checkCallLogPermissionAndNavigate()}
+                  disabled={loading}
+                  onPress={() => checkCallLogPermissionAndNavigate()}
                   >
                   {loading ? (
                     <ActivityIndicator />
@@ -799,11 +828,28 @@ Any Issue Call 9711612832/32 or email hr@atm.edu.in`,
         </View>
       }
     />
+    </>
   );
 };
 export default DashboardSummary;
 
 const styles = StyleSheet.create({
+  taskPointsBox: {padding: 12, borderRadius: 10, marginBottom: 8},
+  taskOverlay: {flex: 1, backgroundColor: 'rgba(15,23,42,0.55)', justifyContent: 'center', paddingHorizontal: 12, paddingVertical: 20},
+  taskModal: {backgroundColor: '#fff', borderRadius: 18, padding: 12, overflow: 'hidden'},
+  taskList: {flex: 1, minHeight: 0},
+  taskFooter: {flexShrink: 0, backgroundColor: '#fff', paddingTop: 10, paddingBottom: 4, borderTopWidth: 1, borderTopColor: '#E2E8F0'},
+  taskHeader: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6},
+  taskHeading: {fontSize: 20, fontWeight: '700', color: '#0F172A'},
+  taskMuted: {fontSize: 12, color: '#64748B', marginTop: 3},
+  taskSummary: {flexDirection: 'row', gap: 8, marginVertical: 14},
+  taskStat: {flex: 1, backgroundColor: '#F1F5F9', padding: 8, borderRadius: 10, alignItems: 'center'},
+  taskNumber: {fontSize: 22, fontWeight: '700'},
+  taskSection: {fontSize: 16, fontWeight: '700', color: '#1E293B', marginVertical: 10},
+  taskEmpty: {fontSize: 13, color: '#64748B', paddingVertical: 8},
+  taskItem: {borderWidth: 1, borderColor: '#E2E8F0', borderLeftWidth: 4, borderRadius: 10, padding: 10, marginBottom: 8},
+  taskTitle: {fontSize: 15, fontWeight: '600', color: '#0F172A', marginVertical: 4},
+  taskContinue: {backgroundColor: '#16A34A', alignItems: 'center', justifyContent: 'center', minHeight: 48, borderRadius: 10},
   hiddenAnalytics: {display: 'none'},
   headerContainer: {
     flexDirection: 'row',
