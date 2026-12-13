@@ -203,21 +203,6 @@ const Login: React.FC = () => {
       );
     }
   };
-  function foucus(value: any) {
-    if (value == 'email') {
-      setValueState(prev => ({
-        ...prev,
-        typing_email: true,
-        typing_password: false,
-      }));
-    } else {
-      setValueState(prev => ({
-        ...prev,
-        typing_email: false,
-        typing_password: true,
-      }));
-    }
-  }
 
   return (
     <LinearGradient colors={Colors.colorGradient} style={styles.background}>
