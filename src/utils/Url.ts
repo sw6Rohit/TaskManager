@@ -1,5 +1,5 @@
 export default {
-  HOST_URL: `http://61.246.33.108:8069/api/`,
+  HOST_URL: `https://studentapinew.university99.com/api/`,
 
   LOGIN: '/Auth/studentapi/login',
   LOGOUT: 'fieldagent-logout',

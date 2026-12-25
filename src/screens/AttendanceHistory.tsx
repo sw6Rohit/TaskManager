@@ -1,5 +1,6 @@
+import { WebView } from 'react-native-webview';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, View, Text, StyleSheet, FlatList, TouchableOpacity, SafeAreaView, Modal, TextInput, ScrollView, KeyboardAvoidingView, Platform, ActivityIndicator } from 'react-native';
+import { Alert, View, Text, StyleSheet, FlatList, TouchableOpacity, SafeAreaView, Modal, TextInput, ScrollView, KeyboardAvoidingView, Platform, ActivityIndicator, Image } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import moment from 'moment';
@@ -13,7 +14,16 @@ import sampleAttendance from '../mock/attendanceHistory.json';
 const REPORT_URL = 'https://studentapinew.university99.com/api/hrms/HRMS02AttendanceReport/getreport';
 const REVIEW_URL =
     'https://studentapinew.university99.com/api/hrms/HRMS02AttendancePunchReview/operation';
+const LEAVE_TYPE_URL = 'https://studentapinew.university99.com/api/hrms/HRMS08LeaveType/getlist';
 const USE_MOCK_DATA = false;
+
+const IMAGE_PICKER_HTML = `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"><style>body{margin:0;font-family:Arial,sans-serif}label{box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;height:48px;padding:0 12px;border:1px solid #cbd8e9;border-radius:8px;color:#1559a1;font-size:14px;background:#f3f7fc;cursor:pointer}input{position:absolute;opacity:0;width:100%;height:48px;top:0;left:0}</style></head><body><label for="photo">Choose image / screenshot <span>＋</span></label><input id="photo" type="file" accept="image/jpeg,image/png"><script>
+const input=document.getElementById('photo');
+const send=(data)=>window.ReactNativeWebView.postMessage(JSON.stringify(data));
+input.onchange=()=>{const f=input.files[0];if(!f)return;input.disabled=true;send({kind:'reading'});const fail=(message)=>{input.disabled=false;input.value='';send({kind:'error',message});};if(!/\\.(jpe?g|png)$/i.test(f.name)|| (f.type && !['image/jpeg','image/png'].includes(f.type))){fail('Select a JPG or PNG image.');return;}if(!f.size||f.size>5*1024*1024||f.name.length>200){fail('Image must be at most 5 MB with a valid filename.');return;}const reader=new FileReader();reader.onerror=()=>fail('Unable to read image.');reader.onabort=()=>fail('Image reading cancelled.');reader.onload=()=>{const base64=String(reader.result).split(',')[1];if(!base64){fail('Invalid image.');return;}send({kind:'image',name:f.name,size:f.size,base64});input.disabled=false;input.value='';};reader.readAsDataURL(f);};
+</script></body></html>`;
+
+
 
 const CORRECTION_REASONS = [
     'Incorrect punch time',
@@ -30,7 +40,7 @@ type AdminRequest = {
     UserId: number;
     RegularizeRowId: number;
     AttendanceDate: string;
-    Punch: 'IN' | 'OUT';
+    Punch: 'IN' | 'OUT' | 'LEAVE';
     ActualTime: string | null;
     RequestedTime: string;
     Reason: string | null;
@@ -43,9 +53,16 @@ type ReviewStatus = 'PENDING' | 'AGREED' | 'REQUESTED' | 'APPROVED' | 'REJECTED'
 type DayType = 'WORKING' | 'ABSENT' | 'FULL_LEAVE' | 'HALF_LEAVE' | 'LEAVE_PENDING' | 'HOLIDAY' | 'WEEKLY_OFF' | 'UNKNOWN';
 type Target = 'IN' | 'OUT' | 'DAY';
 type Action = 'AGREE' | 'CORRECTION' | 'APPLY_LEAVE' | 'REQUEST_BOTH';
-type Tab = 'ALL' | 'PENDING' | 'AGREED' | 'AWAITING' | 'REQUESTS';
+type Tab = 'ALL' | 'PENDING' | 'AGREED' | 'PRESENT' | 'ABSENT' | 'REQUESTS';
 type AttendanceRecord = {
     LogDateOnly: string;
+    UserId?: number | string;
+    LoginUserId?: number | string;
+    EmployeeName?: string;
+    Day?: string;
+    IsSunday?: boolean | number | string;
+    HasAttendanceRecord?: boolean | number | string;
+    IsReviewRequired?: boolean | number | string;
     RowId?: number | string;
     _listKey?: string;
     InReviewStatusId?: number | string | null;
@@ -73,9 +90,19 @@ type AttendanceRecord = {
     DayAdminRemarks?: string;
     LeaveDecision?: 'PENDING' | 'APPROVED' | 'REJECTED';
     LeaveType?: string;
+    LeaveApplicationId?: number;
+    LeaveTypeName?: string;
+    LeaveDuration?: number;
+    LeaveIsAgree?: boolean | number | string;
+    LeaveReason?: string;
+    LeaveAdminRemarks?: string;
     ReviewVersion?: number;
 };
+type Proof = { name: string; base64: string; size: number };
+
 type PunchApiPayload = {
+    proofBase64?: string;
+    proofFileName?: string;
     type: number;
     rowId: number;
     userId: number;
@@ -85,6 +112,7 @@ type PunchApiPayload = {
 };
 
 type ReviewPayload = {
+    Proof?: Proof;
     UserId: number | string;
     AttendanceDate: string;
     Target: Target | 'BOTH';
@@ -118,7 +146,26 @@ const workingHours = (r: AttendanceRecord) => {
         return '—';
     return `${String(Math.floor((b - a) / 60)).padStart(2, '0')}h ${String((b - a) % 60).padStart(2, '0')}m`;
 };
+const isSunday = (r: AttendanceRecord) =>
+    truth(r.IsSunday) || (dateOf(r).isValid() && dateOf(r).day() === 0);
+
+const isNotDue = (r: AttendanceRecord) =>
+    !dateOf(r).isBefore(moment().startOf('day')) || /^not due$/i.test(r.Status || '');
+
+const hasStoredRow = (r: AttendanceRecord) => Number(r.RowId) > 0 &&
+    (r.HasAttendanceRecord == null || truth(r.HasAttendanceRecord));
+
 const typeOf = (r: AttendanceRecord): DayType => {
+    // A submitted or decided correction takes precedence over a weekly off.
+    if (['IN', 'OUT'].some(t => {
+        const v = t === 'IN' ? r.InReviewStatusId ?? r.InReviewStatus : r.OutReviewStatusId ?? r.OutReviewStatus;
+        return ['REQUESTED', 'APPROVED', 'REJECTED'].includes(parseReviewStatus(v) || '');
+    }) && (isSunday(r) || /^absent$/i.test(r.Status || ''))) return 'WORKING';
+    // Explicit Sunday/weekly off from the report. Worked Sundays still need review.
+    const label = (r.Status || '').trim().toLowerCase();
+    if (label === 'sunday' || (!r.DayType && isSunday(r) &&
+        !hasTime(r.InTime) && !hasTime(r.OutTime) &&
+        ['', 'not marked', 'not due'].includes(label))) return 'WEEKLY_OFF';
     if (r.DayType === 'ABSENT' || (!r.DayType && /^absent$/i.test(r.Status || ''))) {
         const states = [
             parseReviewStatus(r.InReviewStatusId ?? r.InReviewStatus),
@@ -181,8 +228,10 @@ const statusOf = (r: AttendanceRecord, target: Target): ReviewStatus => {
     return truth(r.IsAgree ?? r.isagree) ? 'AGREED' : 'PENDING';
 };
 
-const recordKey = (r: AttendanceRecord) =>
-    r._listKey || String(r.RowId ?? r.LogDateOnly);
+const sourceKey = (r: AttendanceRecord) =>
+    `${r.UserId ?? 'self'}:${r.LogDateOnly}:${r.RowId ?? 0}`;
+
+const recordKey = (r: AttendanceRecord) => r._listKey || sourceKey(r);
 
 // Do not use requested times as accepted times unless the server has approved them.
 const normalizeRecord = (raw: AttendanceRecord & Record<string, any>): AttendanceRecord => {
@@ -197,8 +246,8 @@ const normalizeRecord = (raw: AttendanceRecord & Record<string, any>): Attendanc
         IsAgree: raw.IsAgree ?? raw.isagree,
         InReviewStatus: inStatus,
         OutReviewStatus: outStatus,
-        InTime: raw.ApprovedInTime ?? (inStatus === 'APPROVED' ? requestedIn : null) ?? raw.InTime ?? raw.In_Time,
-        OutTime: raw.ApprovedOutTime ?? (outStatus === 'APPROVED' ? requestedOut : null) ?? raw.OutTime ?? raw.Out_Time,
+        InTime: raw.ApprovedInTime ?? raw.InTime ?? raw.In_Time,
+        OutTime: raw.ApprovedOutTime ?? raw.OutTime ?? raw.Out_Time,
         OriginalInTime: raw.OriginalInTime ?? raw.In_Time ?? raw.InTime,
         OriginalOutTime: raw.OriginalOutTime ?? raw.Out_Time ?? raw.OutTime,
         RequestedInTime: requestedIn,
@@ -225,9 +274,9 @@ const toPunchApiPayload = (payload: ReviewPayload, record: AttendanceRecord): Pu
         throw new Error('Leave and day-level verification require a separate API.');
     }
 
-    const rowId = Number(record.RowId);
+    const rowId = Number(record.RowId ?? 0);
     const userId = Number(payload.UserId);
-    if (!Number.isSafeInteger(rowId) || rowId <= 0) {
+    if (!Number.isSafeInteger(rowId) || rowId < 0 || (rowId === 0 && type !== 5)) {
         throw new Error('RowId is missing or invalid. Return RowId in the attendance report API.');
     }
     if (!Number.isSafeInteger(userId) || userId <= 0) {
@@ -242,14 +291,29 @@ const toPunchApiPayload = (payload: ReviewPayload, record: AttendanceRecord): Pu
         request.requestOutTime = `${payload.AttendanceDate}T${payload.RequestedOutTime}:00`;
     }
     if ([3, 4, 5].includes(type)) {
-        request.remark = [payload.Reason, payload.Remarks].filter(Boolean).join(' - ');
-        if (request.remark.length > 500) throw new Error('Combined reason and remarks cannot exceed 500 characters.');
+
+    if (payload.Proof) {
+        request.proofBase64 = payload.Proof.base64;
+        request.proofFileName = payload.Proof.name;
     }
+
+    request.remark = [
+        payload.Reason,
+        payload.Remarks
+    ].filter(Boolean).join(' - ');
+
+    if (request.remark.length > 500) {
+        throw new Error(
+            'Combined reason and remarks cannot exceed 500 characters.'
+        );
+    }
+}
     return request;
 };
 
 const required = (r: AttendanceRecord): Target[] => {
     const k = typeOf(r);
+    if (isNotDue(r)) return [];
     if ((k === 'HOLIDAY' || k === 'WEEKLY_OFF') && !hasTime(r.InTime) && !hasTime(r.OutTime) && !['APPROVED', 'REJECTED', 'REQUESTED'].includes(statusOf(r, 'DAY')))
         return [];
     if (k === 'HALF_LEAVE')
@@ -258,10 +322,10 @@ const required = (r: AttendanceRecord): Target[] => {
         return ['IN', 'OUT', ...(['APPROVED', 'REJECTED', 'REQUESTED'].includes(statusOf(r, 'DAY')) ? ['DAY' as const] : [])];
     return ['DAY'];
 };
-const agreed = (r: AttendanceRecord) => required(r).every(t => statusOf(r, t) === 'AGREED');
-const pending = (r: AttendanceRecord) => required(r).some(t => !['AGREED', 'REQUESTED'].includes(statusOf(r, t)));
-const requested = (r: AttendanceRecord) => required(r).some(t => statusOf(r, t) === 'REQUESTED');
-const statusLabel = (r: AttendanceRecord) => agreed(r) ? required(r).length ? 'Agreed' : 'Auto Verified' : pending(r) ? 'Pending' : 'Awaiting Admin';
+const agreed = (r: AttendanceRecord) => r.LeaveDecision === 'APPROVED' ? truth(r.LeaveIsAgree) : r.LeaveDecision === 'PENDING' ? false : required(r).every(t => statusOf(r, t) === 'AGREED');
+const pending = (r: AttendanceRecord) => r.LeaveDecision === 'PENDING' ? false : r.LeaveDecision === 'APPROVED' ? !truth(r.LeaveIsAgree) : (r.LeaveDecision === 'REJECTED' && !truth(r.LeaveIsAgree)) || required(r).some(t => !['AGREED', 'REQUESTED'].includes(statusOf(r, t)));
+const requested = (r: AttendanceRecord) => r.LeaveDecision === 'PENDING' || required(r).some(t => statusOf(r, t) === 'REQUESTED');
+const statusLabel = (r: AttendanceRecord) => r.LeaveDecision === 'PENDING' ? 'Leave pending' : r.LeaveDecision === 'APPROVED' ? (truth(r.LeaveIsAgree) ? 'Leave agreed' : 'Leave approved') : r.LeaveDecision === 'REJECTED' && !truth(r.LeaveIsAgree) ? 'Leave rejected' : agreed(r) ? required(r).length ? 'Agreed' : 'Auto Verified' : pending(r) ? 'Pending' : 'Awaiting Admin';
 async function address(v?: string | null) {
     if (!v)
         return null;
@@ -285,12 +349,14 @@ export default function AttendanceHistory() {
     const [adminError, setAdminError] = useState('');
     const [adminSearch, setAdminSearch] = useState('');
     const [adminFilter, setAdminFilter] = useState('All');
+    const [adminRows, setAdminRows] = useState<AttendanceRecord[]>([]);
+    const [selectedEmployee, setSelectedEmployee] = useState<string | null>(null);
     const [adminDialog, setAdminDialog] = useState<{item: AdminRequest; approve: boolean} | null>(null);
     const [adminRemark, setAdminRemark] = useState('');
     const adminBusy = useRef(false);
     const adminSequence = useRef(0);
     const [records, setRecords] = useState<AttendanceRecord[]>([]);
-    const [tab, setTab] = useState<Tab>('PENDING');
+    const [tab, setTab] = useState<Tab>('ALL');
     const [expanded, setExpanded] = useState<string>();
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
@@ -302,12 +368,46 @@ export default function AttendanceHistory() {
     const [inTime, setInTime] = useState('');
     const [outTime, setOutTime] = useState('');
     const [remarks, setRemarks] = useState('');
+    const [proof, setProof] = useState<Proof | null>(null);
+    const [pickingProof, setPickingProof] = useState(false);
+    const proofBusy = useRef(false);
+    const onProofMessage = (message: string) => {
+        if (!dialog || saving) return;
+        try {
+            const data = JSON.parse(message);
+            if (data.kind === 'reading') {
+                proofBusy.current = true;
+                setPickingProof(true);
+                return;
+            }
+            if (data.kind === 'error') throw new Error(data.message);
+            if (data.kind !== 'image') throw new Error('Invalid image response.');
+            const {name, size, base64} = data;
+            if (typeof name !== 'string' || name.length > 200 ||
+                !/\.(jpg|jpeg|png)$/i.test(name) ||
+                !Number.isInteger(size) || size <= 0 || size > 5 * 1024 * 1024 ||
+                typeof base64 !== 'string' || base64.length !== 4 * Math.ceil(size / 3) ||
+                (/\.png$/i.test(name) ? !base64.startsWith('iVBORw0KGgo') : !base64.startsWith('/9j/'))) {
+                throw new Error('Select a valid JPG or PNG image up to 5 MB.');
+            }
+            setProof({name, size, base64});
+        } catch (e) {
+            Alert.alert('Unable to attach proof', e instanceof Error ? e.message : 'Please try again.');
+        }
+        proofBusy.current = false;
+        setPickingProof(false);
+    };
     const [reason, setReason] = useState<string>(CORRECTION_REASONS[0]);
     const [reasonOpen, setReasonOpen] = useState(false);
     const [timeTarget, setTimeTarget] = useState<'IN' | 'OUT' | null>(null);
     const [pickerHour, setPickerHour] = useState(10);
     const [pickerMinute, setPickerMinute] = useState(0);
     const [pickerPeriod, setPickerPeriod] = useState<'AM' | 'PM'>('AM');
+    const [leaveMasters, setLeaveMasters] = useState<{leave_type_id: number; leave_type_name: string}[]>([]);
+    const [loadingLeaveMasters, setLoadingLeaveMasters] = useState(false);
+    const leaveMasterBusy = useRef(false);
+    const [leaveMasterError, setLeaveMasterError] = useState('');
+    const [selectedLeaveId, setSelectedLeaveId] = useState<number>(0);
     const [leaveType, setLeaveType] = useState<'FULL_DAY' | 'HALF_DAY'>('FULL_DAY');
     const seq = useRef(0);
     const busy = useRef(false);
@@ -337,9 +437,12 @@ export default function AttendanceHistory() {
                 });
                 if (!Array.isArray(res?.data?.data))
                     throw new Error('Invalid attendance response');
+
+                // Do not log attendance image contents.
+                
                 data = res.data.data.map((raw: AttendanceRecord) => {
                     const row = normalizeRecord(raw);
-                    const confirmed = confirmedReviews.current[`${userId}:${row.RowId}`];
+                    const confirmed = hasStoredRow(row) ? confirmedReviews.current[`${userId}:${row.RowId}`] : undefined;
 
                     if (!confirmed || truth(row.IsAgree)) return row;
 
@@ -368,7 +471,7 @@ export default function AttendanceHistory() {
             // Preserve separate source records; never discard conflicting punches.
             const occurrences = new Map<string, number>();
             const keyed = data.map(record => {
-                const key = String(record.RowId ?? record.LogDateOnly);
+                const key = sourceKey(record);
                 const occurrence = occurrences.get(key) || 0;
                 occurrences.set(key, occurrence + 1);
                 return {...record, _listKey: `${key}-${occurrence}`};
@@ -388,7 +491,7 @@ export default function AttendanceHistory() {
         if (!isAdmin) fetchRecords();
         return () => { seq.current++; };
     }, [isAdmin, fetchRecords]));
-    const reviewDays = records.filter(r => dateOf(r).isValid() && dateOf(r).isBefore(moment().startOf('day'))).sort((a, b) => dateOf(b).diff(dateOf(a)));
+    const reviewDays = records.filter(r => dateOf(r).isValid() && (!isNotDue(r) || !!r.LeaveDecision)).sort((a, b) => dateOf(b).diff(dateOf(a)));
     const groupedDays = new Map<string, AttendanceRecord[]>();
     reviewDays.forEach(record => {
         const key = dateOf(record).format('YYYY-MM-DD');
@@ -397,7 +500,18 @@ export default function AttendanceHistory() {
     const dayGroups = Array.from(groupedDays.values());
     const pendingCount = dayGroups.filter(group => group.some(pending)).length;
     const agreedCount = dayGroups.filter(group => group.every(agreed)).length;
-    const awaitingCount = dayGroups.filter(group => !group.some(pending) && group.some(requested)).length;
+    // Attendance counts are independent of employee review states.
+    const isPresentDay = (group: AttendanceRecord[]) => group.some(r =>
+        /^present$/i.test((r.Status || '').trim()) || hasTime(r.InTime) || hasTime(r.OutTime));
+    const isAbsentDay = (group: AttendanceRecord[]) => !isPresentDay(group) && !group.some(r => r.LeaveDecision === 'APPROVED' || r.LeaveDecision === 'PENDING') && group.some(r =>
+        /^absent$/i.test((r.Status || '').trim()) || typeOf(r) === 'ABSENT');
+    const attendanceGroups = new Map(groupedDays);
+    records.filter(r => dateOf(r).isValid() && dateOf(r).isSame(moment(), 'day')).forEach(r => {
+        const key = dateOf(r).format('YYYY-MM-DD');
+        attendanceGroups.set(key, [...(attendanceGroups.get(key) || []), r]);
+    });
+    const presentCount = Array.from(attendanceGroups.values()).filter(isPresentDay).length;
+    const absentCount = Array.from(attendanceGroups.values()).filter(isAbsentDay).length;
     const requestCount = dayGroups.filter(group => group.some(requested)).length;
  
     const selectPeriod = (set: (v: {
@@ -413,16 +527,59 @@ export default function AttendanceHistory() {
         setExpanded(undefined);
         set({ value: Number(v.value) });
     };
+    const canLeave = (r: AttendanceRecord) => !hasTime(r.InTime) && !hasTime(r.OutTime) && !isSunday(r) && !['HOLIDAY','WEEKLY_OFF'].includes(typeOf(r)) && !['PENDING','APPROVED'].includes(r.LeaveDecision || '') && !(['IN','OUT'] as const).some(t => ['REQUESTED','APPROVED'].includes(statusOf(r,t)));
+    const loadLeaveMasters = async () => {
+        if (leaveMasterBusy.current) return;
+        leaveMasterBusy.current = true;
+        setLoadingLeaveMasters(true);
+        setLeaveMasterError('');
+        setLeaveMasters([]);
+        setSelectedLeaveId(0);
+        try {
+            const res = await axiosRequest(
+                LEAVE_TYPE_URL,
+                Constant.API_REQUEST_METHOD.GET,
+                {},
+            );
+            const result = res?.data?.isSuccess !== undefined ? res.data : res;
+            if (!['true', '1'].includes(String(result?.isSuccess)) || !Array.isArray(result?.data)) {
+                throw new Error(result?.message || 'Unable to load leave types.');
+            }
+            const uniqueMasters = new Map<number, {leave_type_id: number; leave_type_name: string}>();
+            for (const m of result.data) {
+                const id = Number(m?.leave_type_id);
+                const name = m?.leave_type_name;
+                if (Number.isSafeInteger(id) && id > 0 && typeof name === 'string' && name.trim() && !uniqueMasters.has(id)) {
+                    uniqueMasters.set(id, {leave_type_id: id, leave_type_name: name.trim()});
+                }
+            }
+            const masters = Array.from(uniqueMasters.values());
+            setLeaveMasters(masters);
+            if (!masters.length) setLeaveMasterError('No active leave types found.');
+        } catch (e) {
+            const apiError = e as {response?: {data?: {message?: string}}};
+            setLeaveMasterError(apiError.response?.data?.message || (e instanceof Error ? e.message : 'Unable to load leave types.'));
+        } finally {
+            leaveMasterBusy.current = false;
+            setLoadingLeaveMasters(false);
+        }
+    };
     const open = (r: AttendanceRecord, target: Dialog['target'], action: Action) => {
-        if (busy.current || loading)
+        if (busy.current || loading || (isNotDue(r) && action !== 'APPLY_LEAVE'))
             return;
-        if (!USE_MOCK_DATA && (action === 'APPLY_LEAVE' || target === 'DAY')) {
+        if (!USE_MOCK_DATA && !hasStoredRow(r) && action !== 'REQUEST_BOTH' && action !== 'APPLY_LEAVE') {
+            Alert.alert('Attendance record required', 'Select Request IN & OUT to submit missing punches.');
+            return;
+        }
+        if (action === 'APPLY_LEAVE' && !canLeave(r)) return;
+        if (!USE_MOCK_DATA && target === 'DAY' && action !== 'APPLY_LEAVE') {
             Alert.alert('Leave API required', 'This punch review API does not support leave or day-level corrections.');
             return;
         }
         setInTime(timeValue(r.InTime)?.format('HH:mm') || '');
         setOutTime(timeValue(r.OutTime)?.format('HH:mm') || '');
         setRemarks('');
+        setProof(null);
         setReason(
             (target === 'IN' && !hasTime(r.InTime)) ||
             (target === 'OUT' && !hasTime(r.OutTime)) ||
@@ -430,6 +587,9 @@ export default function AttendanceHistory() {
                 ? 'Missed punch'
                 : CORRECTION_REASONS[0],
         );
+        if (action === 'APPLY_LEAVE') setReason('Leave');
+        setSelectedLeaveId(0);
+        if (action === 'APPLY_LEAVE') loadLeaveMasters();
         setReasonOpen(false);
         setTimeTarget(null);
         setLeaveType('FULL_DAY');
@@ -440,7 +600,8 @@ export default function AttendanceHistory() {
         });
     };
     const closeCorrection = () => {
-        if (saving) return;
+        if (saving || proofBusy.current) return;
+        setProof(null);
         setReasonOpen(false);
         setTimeTarget(null);
         setDialog(null);
@@ -516,10 +677,15 @@ export default function AttendanceHistory() {
     };
 
     const save = async (payload: ReviewPayload, r: AttendanceRecord) => {
-        if (busy.current)
+        if (busy.current || isNotDue(r))
             return;
 
-        if (!USE_MOCK_DATA && records.filter(item => String(item.RowId) === String(r.RowId)).length > 1) {
+        if (!USE_MOCK_DATA && !hasStoredRow(r) && payload.Action !== 'REQUEST_BOTH') {
+            Alert.alert('Attendance record required', 'Select Request IN & OUT to submit missing punches.');
+            return;
+        }
+
+        if (!USE_MOCK_DATA && hasStoredRow(r) && records.filter(item => String(item.RowId) === String(r.RowId)).length > 1) {
             Alert.alert('Duplicate attendance record', 'The report returned the same RowId more than once. Please correct the report before reviewing this record.');
             return;
         }
@@ -567,7 +733,7 @@ export default function AttendanceHistory() {
 
                 // Use the successful stored procedure response, not optimistic flags.
                 const result = res.data.data?.[0];
-                if (result && String(result.RowId ?? result.rowId) === String(r.RowId)) {
+                if (result && hasStoredRow(r) && String(result.RowId ?? result.rowId) === String(r.RowId)) {
                     const next = normalizeRecord({
                         ...r,
                         ...result,
@@ -587,6 +753,7 @@ export default function AttendanceHistory() {
                 }
             }
             setDialog(null);
+            setProof(null);
             await fetchRecords();
         }
         catch (e) {
@@ -609,10 +776,39 @@ export default function AttendanceHistory() {
         ReviewVersion: r.ReviewVersion
     });
     const agree = (r: AttendanceRecord, t: Target) => save(base(r, t, 'AGREE'), r);
+    const sendLeave = async (r: AttendanceRecord, acknowledge = false) => {
+        if (busy.current) return;
+        if (!acknowledge &&
+    (!canLeave(r) ||
+     !selectedLeaveId || !remarks.trim())) {
+
+    Alert.alert(
+        'Required',
+        'Select leave type and enter remarks.'
+    );
+
+    return;
+}
+        busy.current = true; setSaving(true);
+        try {
+            const data = acknowledge ? {type:24,rowId:0,userId:Number(userId),regularizeRowId:r.LeaveApplicationId} : {
+                type:21,rowId:0,userId:Number(userId),leaveDate:dateOf(r).format('YYYY-MM-DD'),leaveTypeId:selectedLeaveId,
+                leaveDuration:leaveType === 'FULL_DAY' ? 1 : 0.5,remark:remarks.trim(),proofBase64:proof?.base64,proofFileName:proof?.name
+            };
+            const res = await axiosRequest(REVIEW_URL, Constant.API_REQUEST_METHOD.POST, data);
+            if (res?.data?.isSuccess !== true) throw new Error(res?.data?.message || 'Leave operation failed');
+            setDialog(null); setProof(null); await fetchRecords();
+        } catch(e) {
+            const apiError = e as {response?: {data?: {message?: string}}};
+            Alert.alert('Unable to save', apiError.response?.data?.message || (e instanceof Error ? e.message : 'Please try again'));
+        }
+        finally { busy.current=false; setSaving(false); }
+    };
     const submit = () => {
-        if (!dialog)
+        if (!dialog || proofBusy.current)
             return;
         const { item, target, action } = dialog;
+        if (reason === 'Leave' || action === 'APPLY_LEAVE') { sendLeave(item); return; }
         const p = base(item, target, action);
         if (!remarks.trim() || !reason.trim()) {
             Alert.alert('Required', 'Enter reason and remarks.');
@@ -620,6 +816,7 @@ export default function AttendanceHistory() {
         }
         p.Reason = reason.trim();
         p.Remarks = remarks.trim();
+        if (proof) p.Proof = proof;
         if (action === 'APPLY_LEAVE')
             p.RequestedLeaveType = leaveType;
         else if (target === 'IN' || target === 'OUT' || target === 'BOTH') {
@@ -723,6 +920,7 @@ export default function AttendanceHistory() {
         setAdminLoading(true);
         setAdminError('');
         setAdminRequests([]);
+        setAdminRows([]);
         try {
             if (!userId) throw new Error('User unavailable.');
             const res = await axiosRequest(REPORT_URL, Constant.API_REQUEST_METHOD.POST, {
@@ -738,10 +936,12 @@ export default function AttendanceHistory() {
 
             for (const raw of res.data.data) {
                 const row = normalizeRecord(raw);
-                const targetUserId = Number(raw.LoginUserId ?? raw.UserId ?? raw.userId);
+                const targetUserId = Number(raw.LoginUserId ?? 0);
                 const date = dateOf(row);
 
-                if (!date.isValid() || !date.isBefore(moment().startOf('day'))) continue;
+                if (!date.isValid()) continue;
+                if (raw.LeaveDecision === 'PENDING' && Number(raw.LeaveApplicationId)>0) requests.push({Key:`leave:${raw.LeaveApplicationId}`,RowId:Number(row.RowId)||0,UserId:targetUserId,RegularizeRowId:Number(raw.LeaveApplicationId),AttendanceDate:date.format('YYYY-MM-DD'),Punch:'LEAVE',ActualTime:null,RequestedTime:'',Reason: `${raw.LeaveTypeName || 'Leave'} · ${raw.LeaveReason || ''}`,Status_Team_Lead:'',Status_HR:'',Status_Final:'0'});
+                if (!date.isBefore(moment().startOf('day'))) continue;
 
                 for (const punch of ['IN', 'OUT'] as const) {
                     if (statusOf(row, punch) !== 'REQUESTED') continue;
@@ -769,7 +969,10 @@ export default function AttendanceHistory() {
                 }
             }
 
-            if (id === adminSequence.current) setAdminRequests(requests);
+            if (id === adminSequence.current) {
+                setAdminRequests(requests);
+                setAdminRows(res.data.data.map(normalizeRecord));
+            }
         } catch (e) {
             if (id === adminSequence.current) {
                 setAdminError(e instanceof Error ? e.message : 'Unable to load requests.');
@@ -783,6 +986,8 @@ export default function AttendanceHistory() {
         setAdminRequests([]);
         setAdminDialog(null);
         setAdminSearch('');
+        setAdminRows([]);
+        setSelectedEmployee(null);
         setDialog(null);
     }, [isAdmin, userId]);
 
@@ -792,16 +997,12 @@ export default function AttendanceHistory() {
     }, [isAdmin, fetchAdminRequests]));
 
     const approvalType = (r: AdminRequest, approve: boolean) => {
+        if (r.Punch === 'LEAVE') return r.UserId > 0 && r.RegularizeRowId > 0 && r.Status_Final === '0' ? (approve ? 22 : 23) : null;
         if (!Number.isInteger(r.RowId) || r.RowId <= 0 ||
             !Number.isInteger(r.UserId) || r.UserId <= 0 ||
             !Number.isInteger(r.RegularizeRowId) || r.RegularizeRowId <= 0 ||
             r.Status_Final !== '0' || !hasTime(r.RequestedTime)) return null;
-        if (r.Status_Team_Lead === '0') return approve ? 12 : 13;
-        if (r.Status_Team_Lead === '1' && r.Status_HR === '0') return approve ? 14 : 15;
-        if (r.Status_Team_Lead === '1' && r.Status_HR === '1') {
-            return r.Punch === 'IN' ? (approve ? 6 : 8) : (approve ? 7 : 9);
-        }
-        return null;
+        return r.Punch === 'IN' ? (approve ? 6 : 8) : (approve ? 7 : 9);
     };
 
     const submitAdminDecision = async () => {
@@ -837,22 +1038,66 @@ export default function AttendanceHistory() {
 
     const stageLabel = (r: AdminRequest) => {
         const type = approvalType(r, true);
-        return type === 12 ? 'Team Lead' : type === 14 ? 'HR' :
-            type === 6 || type === 7 ? 'Final' : 'Unavailable';
+        return type === 6 || type === 7 || type === 22 ? 'Pending approval' : 'Unavailable';
     };
-    const filteredRequests = adminRequests.filter(r =>
-        String(r.UserId).includes(adminSearch.trim()) &&
-        (adminFilter === 'All' || stageLabel(r) === adminFilter),
+    const employeeKey = (r: AttendanceRecord) => String(r.UserId ?? r.LoginUserId ?? 'Unknown');
+    const employees = new Map<string, AttendanceRecord[]>();
+    adminRows.forEach(r => {
+        if (!dateOf(r).isValid()) return;
+        const key = employeeKey(r);
+        if (!employees.has(key)) employees.set(key, []);
+        employees.get(key)!.push(r);
+    });
+    const requestsFor = (r: AttendanceRecord) => adminRequests.filter(q =>
+        q.UserId === Number(r.LoginUserId === null ? 0 : r.LoginUserId ?? r.UserId) &&
+        q.RowId === Number(r.RowId) && q.AttendanceDate === dateOf(r).format('YYYY-MM-DD'));
+    const matchesAdmin = (r: AttendanceRecord, filter: string) => {
+        if (filter === 'All') return true;
+        if (filter === 'Requests') return requestsFor(r).length > 0;
+        if (filter === 'Agreed') return !isNotDue(r) && agreed(r);
+        if (filter === 'Pending') return !isNotDue(r) && pending(r);
+        if (dateOf(r).isAfter(moment(), 'day')) return false;
+        if (filter === 'Present') return isPresentDay([r]);
+        if (filter === 'Absent') return isAbsentDay([r]);
+        return false;
+    };
+    const employeeList = Array.from(employees.entries()).map(([id, rows]) => ({
+        id, rows, name: rows[0].EmployeeName || `Employee ${id}`,
+    })).filter(e => `${e.name} ${e.id}`.toLowerCase().includes(adminSearch.trim().toLowerCase()) &&
+        e.rows.some(r => matchesAdmin(r, adminFilter)))
+        .sort((a,b) => b.rows.filter(r => matchesAdmin(r,'Requests')).length - a.rows.filter(r => matchesAdmin(r,'Requests')).length || a.name.localeCompare(b.name));
+    const employeeDays = (selectedEmployee ? employees.get(selectedEmployee) || [] : [])
+        .filter(r => matchesAdmin(r, adminFilter)).sort((a,b) => dateOf(b).diff(dateOf(a)));
+    const adminCount = (rows: AttendanceRecord[], filter: string) => new Set(rows.filter(r => matchesAdmin(r, filter)).map(r => `${employeeKey(r)}:${r.LogDateOnly}`)).size;
+    const requestCountFor = (rows: AttendanceRecord[]) => {
+        const keys = new Set(rows.map(r => `${Number(r.LoginUserId === null ? 0 : r.LoginUserId ?? r.UserId)}:${Number(r.RowId)}:${dateOf(r).format('YYYY-MM-DD')}`));
+        return adminRequests.filter(q => keys.has(`${q.UserId}:${q.RowId}:${q.AttendanceDate}`)).length;
+    };
+    const renderAdminRequest = (item: AdminRequest) => (
+        <View key={item.Key} style={s.punchBlock}>
+            <View style={s.punchRow}>
+                <Text style={s.punchLabel}>{item.Punch}</Text>
+                <View style={s.flex}><Text style={s.small}>Original</Text><Text style={s.time}>{displayTime(item.ActualTime)}</Text></View>
+                <View style={s.flex}><Text style={s.small}>Requested</Text><Text style={[s.time,s.green]}>{displayTime(item.RequestedTime)}</Text></View>
+                <Text style={s.amber}>{stageLabel(item)}</Text>
+            </View>
+            <Text style={s.info}>Reason: {item.Reason || '—'}</Text>
+            {approvalType(item,true) === null && <Text style={s.info}>Approval details missing in report. Update SQL report.</Text>}
+            <View style={s.extraActions}>
+                {button('Approve', () => {setAdminRemark(''); setAdminDialog({item,approve:true});}, 'agree', approvalType(item,true) === null || item.UserId === Number(userId))}
+                {button('Reject', () => {setAdminRemark(''); setAdminDialog({item,approve:false});}, 'disagree', approvalType(item,false) === null || item.UserId === Number(userId))}
+            </View>
+        </View>
     );
 
     if (isAdmin) {
         return (
             <SafeAreaView style={s.container}>
                 <View style={s.header}>
-                    <TouchableOpacity onPress={() => navigation.goBack()} disabled={saving}>
+                    <TouchableOpacity onPress={() => selectedEmployee ? setSelectedEmployee(null) : navigation.goBack()} disabled={saving}>
                         <Icon name="arrow-back" size={24} color="#173655" />
                     </TouchableOpacity>
-                    <Text style={[s.title, s.flex]}>Admin Approvals</Text>
+                    <Text style={[s.title, s.flex]}>Employee Attendance</Text>
                     <TouchableOpacity onPress={fetchAdminRequests} disabled={saving}>
                         <Icon name="refresh" size={24} color="#1559a1" />
                     </TouchableOpacity>
@@ -862,7 +1107,7 @@ export default function AttendanceHistory() {
                         <DropdownModal
                             data={Array.from({length: 12}, (_, i) => ({label: moment().month(i).format('MMMM'), value: i + 1}))}
                             value={month}
-                            onSelect={(v: any) => {if (!saving && Number(v.value) !== month.value) {setAdminRequests([]); setMonth({value: Number(v.value)});}}}
+                            onSelect={(v: any) => {if (!saving && Number(v.value) !== month.value) {setAdminRequests([]); setAdminRows([]); setSelectedEmployee(null); setMonth({value: Number(v.value)});}}}
                             placeholder={moment().month(month.value - 1).format('MMMM')}
                         />
                     </View>
@@ -870,58 +1115,49 @@ export default function AttendanceHistory() {
                         <DropdownModal
                             data={Array.from({length: 10}, (_, i) => ({label: String(moment().year() - i), value: moment().year() - i}))}
                             value={year}
-                            onSelect={(v: any) => {if (!saving && Number(v.value) !== year.value) {setAdminRequests([]); setYear({value: Number(v.value)});}}}
+                            onSelect={(v: any) => {if (!saving && Number(v.value) !== year.value) {setAdminRequests([]); setAdminRows([]); setSelectedEmployee(null); setYear({value: Number(v.value)});}}}
                             placeholder={String(year.value)}
                         />
                     </View>
                 </View>
                 <View style={s.counterGrid}>
-                    {['All', 'Team Lead', 'HR', 'Final', 'Unavailable'].map(stage => (
-                        <TouchableOpacity key={stage} onPress={() => setAdminFilter(stage)}
-                            style={[s.counter, adminFilter === stage && s.counterSelected]}>
-                            <Text style={s.count}>{stage === 'All' ? adminRequests.length : adminRequests.filter(r => stageLabel(r) === stage).length}</Text>
-                            <Text style={s.small}>{stage === 'All' ? 'All requests' : stage}</Text>
-                        </TouchableOpacity>
-                    ))}
+                    {['All','Requests','Agreed','Pending','Present','Absent'].map(filter => {
+                        const scope = selectedEmployee ? employees.get(selectedEmployee) || [] : adminRows;
+                        const count = filter === 'All' ? (selectedEmployee ? adminCount(scope,'All') : employees.size)
+                            : filter === 'Requests' ? requestCountFor(scope) : adminCount(scope,filter);
+                        return <TouchableOpacity key={filter} onPress={() => setAdminFilter(filter)}
+                            style={[s.counter, filter === 'Agreed' || filter === 'Present' ? s.counterGreen : filter === 'Absent' ? s.counterRed : filter === 'Pending' || filter === 'Requests' ? s.counterAmber : null, adminFilter === filter && s.counterSelected]}>
+                            <Text style={s.count}>{adminLoading ? '—' : count}</Text>
+                            <Text style={s.small}>{filter === 'All' ? (selectedEmployee ? 'Total Days' : 'Employees') : filter}</Text>
+                        </TouchableOpacity>;
+                    })}
                 </View>
-                <TextInput style={s.input} value={adminSearch} onChangeText={setAdminSearch}
-                    placeholder="Filter by employee UserId" keyboardType="number-pad" />
+                {selectedEmployee ? <TouchableOpacity style={s.details} onPress={() => setSelectedEmployee(null)}>
+                    <Text style={s.blue}>‹ All employees · {employees.get(selectedEmployee)?.[0]?.EmployeeName || `Employee ${selectedEmployee}`}</Text>
+                </TouchableOpacity> : <TextInput style={s.input} value={adminSearch} onChangeText={setAdminSearch}
+                    placeholder="Search employee name / UserId" />}
                 {adminError ? <Text style={s.red}>{adminError}</Text> : null}
-                <FlatList
-                    data={filteredRequests}
-                    keyExtractor={r => r.Key}
-                    refreshing={adminLoading}
-                    onRefresh={fetchAdminRequests}
-                    ListEmptyComponent={!adminLoading ? <Text style={s.empty}>No matching requests.</Text> : null}
-                    renderItem={({item}) => (
-                        <View style={s.card}>
-                            <View style={s.cardHead}>
-                                <Text style={s.date}>Employee {item.UserId}</Text>
-                                <Text style={s.small}>{moment(item.AttendanceDate).format('DD MMM YYYY')}</Text>
-                            </View>
-                            <View style={s.punchRow}>
-                                <Text style={s.punchLabel}>{item.Punch}</Text>
-                                <View style={s.flex}>
-                                    <Text style={s.small}>Original</Text>
-                                    <Text style={s.time}>{displayTime(item.ActualTime)}</Text>
-                                </View>
-                                <View style={s.flex}>
-                                    <Text style={s.small}>Requested</Text>
-                                    <Text style={[s.time, s.green]}>{displayTime(item.RequestedTime)}</Text>
-                                </View>
-                                <Text style={s.amber}>{stageLabel(item)}</Text>
-                            </View>
-                            <Text style={s.info}>Reason: {item.Reason || '—'}</Text>
-                            {approvalType(item, true) === null ? (
-                                <Text style={s.info}>Approval details unavailable in attendance report.</Text>
-                            ) : null}
-                            <View style={s.extraActions}>
-                                {button('Approve', () => {setAdminRemark(''); setAdminDialog({item, approve: true});}, 'agree', adminLoading || approvalType(item, true) === null || Number(item.UserId) === Number(userId))}
-                                {button('Reject', () => {setAdminRemark(''); setAdminDialog({item, approve: false});}, 'disagree', adminLoading || approvalType(item, true) === null || Number(item.UserId) === Number(userId))}
-                            </View>
-                        </View>
-                    )}
-                />
+                {selectedEmployee ? <FlatList key="employee-days" data={employeeDays}
+                    keyExtractor={(r,i) => `${sourceKey(r)}:${i}`} refreshing={adminLoading} onRefresh={fetchAdminRequests}
+                    ListEmptyComponent={!adminLoading ? <Text style={s.empty}>No dates in this filter.</Text> : null}
+                    renderItem={({item:r}) => <View style={[s.card,isSunday(r) && s.sundayCard]}>
+                        <View style={s.cardHead}><Text style={s.date}>{dateOf(r).format('ddd, DD MMM')}</Text>
+                            <Text style={isAbsentDay([r]) ? s.red : s.blue}>{r.Status || '—'}</Text>
+                            <Text style={s.small}>{isNotDue(r) && !r.LeaveDecision ? 'Not due' : statusLabel(r)}</Text></View>
+                        {(['IN','OUT'] as const).map(t => <View key={t} style={s.punchRow}>
+                            <Text style={s.punchLabel}>{t}</Text><Text style={[s.time,s.flex]}>{displayTime(t === 'IN' ? r.InTime : r.OutTime)}</Text>
+                            <Text style={s.small}>{isNotDue(r) ? '—' : required(r).length === 0 ? 'Auto Verified' : statusOf(r,t)}</Text>
+                        </View>)}
+                        {requestsFor(r).map(renderAdminRequest)}
+                        {r.Hr_Remarks ? <Text style={s.info}>Admin: {r.Hr_Remarks}</Text> : null}
+                    </View>}/>
+                : <FlatList key="employees" data={employeeList} keyExtractor={e => e.id}
+                    refreshing={adminLoading} onRefresh={fetchAdminRequests}
+                    ListEmptyComponent={!adminLoading ? <Text style={s.empty}>No matching employees.</Text> : null}
+                    renderItem={({item:e}) => <TouchableOpacity style={s.card} onPress={() => setSelectedEmployee(e.id)}>
+                        <View style={s.cardHead}><Icon name="person" size={22} color="#1559a1"/><View style={s.flex}><Text style={s.date}>{e.name}</Text><Text style={s.small}>UserId: {e.id}</Text></View><Icon name="chevron-right" size={22} color="#1559a1"/></View>
+                        <View style={[s.counterGrid,{padding:8}]}>{['Present','Absent','Agreed','Pending','Requests'].map(f => <View key={f} style={[s.counter,{width:'19%'},f === 'Absent' ? s.counterRed : f === 'Requests' || f === 'Pending' ? s.counterAmber : s.counterGreen]}><Text style={s.count}>{f === 'Requests' ? requestCountFor(e.rows) : adminCount(e.rows,f)}</Text><Text style={s.small}>{f}</Text></View>)}</View>
+                    </TouchableOpacity>}/>} 
                 <Modal visible={!!adminDialog} transparent animationType="slide" onRequestClose={() => {if (!saving) setAdminDialog(null);}}>
                     <KeyboardAvoidingView style={s.overlay} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
                         <View style={s.sheet}>
@@ -942,11 +1178,18 @@ export default function AttendanceHistory() {
         );
     }
 
-    const visible = reviewDays.filter(r => {
-        const group = groupedDays.get(dateOf(r).format('YYYY-MM-DD')) || [r];
+    const canRequestMissing = (r: AttendanceRecord) =>
+        !isNotDue(r) && !hasTime(r.InTime) && !hasTime(r.OutTime) &&
+        ['ABSENT', 'WEEKLY_OFF'].includes(typeOf(r)) &&
+        !(['IN', 'OUT'] as const).some(t => ['REQUESTED', 'APPROVED', 'REJECTED'].includes(statusOf(r, t)));
+
+    const visible = (['ALL', 'PRESENT', 'ABSENT'].includes(tab) ? records.filter(r => dateOf(r).isValid()).sort((a, b) => dateOf(b).diff(dateOf(a))) : reviewDays).filter(r => {
+        const group = attendanceGroups.get(dateOf(r).format('YYYY-MM-DD')) || [r];
+        if ((tab === 'PRESENT' || tab === 'ABSENT') && dateOf(r).isAfter(moment(), 'day')) return false;
         return tab === 'ALL' || (tab === 'PENDING' ? group.some(pending)
             : tab === 'AGREED' ? group.every(agreed)
-            : tab === 'AWAITING' ? !group.some(pending) && group.some(requested)
+            : tab === 'PRESENT' ? isPresentDay(group)
+            : tab === 'ABSENT' ? isAbsentDay(group)
             : group.some(requested));
     });
     const counters: {
@@ -955,7 +1198,7 @@ export default function AttendanceHistory() {
         tab: Tab;
     }[] = [{
             label: 'Total Days',
-            value: dayGroups.length,
+            value: new Set(records.filter(r => dateOf(r).isValid()).map(r => r.LogDateOnly)).size,
             tab: 'ALL'
         }, {
             label: 'Agreed',
@@ -966,17 +1209,17 @@ export default function AttendanceHistory() {
             value: pendingCount,
             tab: 'PENDING'
         }, {
-            label: 'Awaiting Admin',
-            value: awaitingCount,
-            tab: 'AWAITING'
+            label: 'Present Days',
+            value: presentCount,
+            tab: 'PRESENT'
         }, {
             label: 'Requests',
             value: requestCount,
             tab: 'REQUESTS'
         }, {
-            label: 'Action Required',
-            value: pendingCount,
-            tab: 'PENDING'
+            label: 'Absent Days',
+            value: absentCount,
+            tab: 'ABSENT'
         }];
     return <SafeAreaView style={s.container}>
   <View style={s.header}>
@@ -1002,7 +1245,7 @@ export default function AttendanceHistory() {
     </View>
   </View>
   <View style={s.counterGrid}>
-    {counters.map(c => <TouchableOpacity key={c.label} onPress={() => { setTab(c.tab); setExpanded(undefined); }} style={[s.counter, c.tab === 'AGREED' ? s.counterGreen : c.tab === 'PENDING' || c.tab === 'AWAITING' ? s.counterAmber : null, tab === c.tab && s.counterSelected]}>
+    {counters.map(c => <TouchableOpacity key={c.label} onPress={() => { setTab(c.tab); setExpanded(undefined); }} style={[s.counter, c.tab === 'AGREED' || c.tab === 'PRESENT' ? s.counterGreen : c.tab === 'ABSENT' ? s.counterRed : c.tab === 'PENDING' ? s.counterAmber : null, tab === c.tab && s.counterSelected]}>
       <Text style={s.count}>
         {loading ? '—' : c.value}
       </Text>
@@ -1011,33 +1254,48 @@ export default function AttendanceHistory() {
       </Text>
     </TouchableOpacity>)}
   </View>
-  <Text style={s.hint}>Respond to all required punches or leave. Submitted requests do not block exit.</Text>
+  <Text style={s.hint}>Total Days shows the full month. Present and Absent exclude future dates. Review counts exclude today.</Text>
   {error ? <Text style={[s.info, s.red]}>{error} · Pull to refresh.</Text> : null}
-  <FlatList data={visible} extraData={records} keyExtractor={recordKey} refreshing={loading} onRefresh={fetchRecords} contentContainerStyle={s.list} ListEmptyComponent={!loading ? <Text style={s.empty}>No records in this view.</Text> : null} renderItem={({ item: r }) => <View style={s.card}>
+  <FlatList data={visible} extraData={records} keyExtractor={recordKey} refreshing={loading} onRefresh={fetchRecords} contentContainerStyle={s.list} ListEmptyComponent={!loading ? <Text style={s.empty}>No records in this view.</Text> : null} renderItem={({ item: r }) => <View style={[s.card, isSunday(r) && s.sundayCard]}>
     <TouchableOpacity accessibilityRole="button" onPress={() => toggle(r)} style={s.cardHead}>
       <Text style={s.date}>
         {dateOf(r).format('ddd, DD MMM')}
       </Text>
+      <Text style={[s.small, isSunday(r) ? s.sundayText : typeOf(r) === 'ABSENT' ? s.red : s.blue]}>{isNotDue(r) && /^not due$/i.test(r.Status || '') ? (isSunday(r) ? 'Sunday · Not Due' : 'Not Due') : isSunday(r) ? 'Sunday' : r.Status || ''}</Text>
       <Text style={s.small}>
         {workingHours(r)}
       </Text>
       <Text style={[s.small, agreed(r) ? s.green : s.amber]}>
-        {statusLabel(r)}
+        {isNotDue(r) && !r.LeaveDecision ? 'Not due' : statusLabel(r)}
       </Text>
       <Icon name={expanded === recordKey(r) ? 'expand-less' : 'expand-more'} size={17} color="#526e8c"/>
     </TouchableOpacity>
-    {required(r).length === 0 ? <Text style={s.auto}>{typeOf(r) === 'HOLIDAY' ? 'Holiday' : 'Weekly Off'} · Auto Verified</Text> : required(r).map(t => t === 'DAY' ? <View key="DAY">
+    {r.LeaveDecision && (r.LeaveDecision !== 'REJECTED' || !truth(r.LeaveIsAgree)) ? <View style={s.details}>
+        <Text style={r.LeaveDecision === 'APPROVED' ? s.green : r.LeaveDecision === 'REJECTED' ? s.red : s.amber}>Leave {r.LeaveDecision.toLowerCase()} · {r.LeaveTypeName} · {Number(r.LeaveDuration) === 0.5 ? 'Half Day' : 'Full Day'}</Text>
+        <Text style={s.small}>{r.LeaveReason}</Text>{r.LeaveAdminRemarks ? <Text style={s.info}>Admin: {r.LeaveAdminRemarks}</Text> : null}
+        {r.LeaveDecision !== 'PENDING' && !truth(r.LeaveIsAgree) ? button('Agree', () => sendLeave(r,true), 'agree') : null}
+      </View> : isNotDue(r) && canLeave(r) ? <View style={s.details}>{button('Apply Leave', () => open(r,'DAY','APPLY_LEAVE'))}</View>
+      : isNotDue(r) ? <Text style={s.auto}>IN: {displayTime(r.InTime)} · OUT: {displayTime(r.OutTime)} · Review not required yet</Text>
+      : canRequestMissing(r) ? <View style={s.details}>
+        <View style={s.punchRow}>
+          <View style={s.flex}>
+            <Text style={isSunday(r) ? s.sundayText : s.red}>{isSunday(r) ? 'Sunday · Weekly Off' : 'Absent'}</Text>
+            <Text style={s.small}>IN / OUT not marked</Text>
+            {typeOf(r) === 'WEEKLY_OFF' && <Text style={s.green}>✓ Auto Verified</Text>}
+          </View>
+          {button(canLeave(r) ? 'Request / Leave' : 'Request IN & OUT', () => open(r, 'BOTH', 'REQUEST_BOTH'), 'neutral')}
+        </View>
+      </View>
+      : required(r).length === 0 ? <View style={s.offRow}><Icon name="event-available" size={18} color="#1559a1"/><Text style={s.sundayText}>{typeOf(r) === 'HOLIDAY' ? 'Holiday' : isSunday(r) ? 'Sunday · Weekly Off' : 'Weekly Off'}</Text><Text style={[s.green, {marginLeft: 'auto'}]}>✓ Auto Verified</Text></View>
+      : !USE_MOCK_DATA && !hasStoredRow(r) ? <View style={s.details}><Text style={s.red}>Absent · No attendance record</Text><Text style={s.small}>Review unavailable until the API supports creating missing records.</Text></View>
+      : required(r).map(t => t === 'DAY' ? <View key="DAY">
       {dayRow(r)}
     </View> : punch(r, t))}
     {expanded === recordKey(r) ? <View style={s.details}>
       <Text style={s.small}>IN: {locations[recordKey(r) + 'IN'] || 'Loading location…'}</Text>
       <Text style={s.small}>OUT: {locations[recordKey(r) + 'OUT'] || 'Loading location…'}</Text>
     </View> : null}
-  </View>} ListFooterComponent={tab === 'ALL' ? <View>
-    {records.filter(r => dateOf(r).isValid() && !dateOf(r).isBefore(moment().startOf('day'))).map(r => <View key={recordKey(r)} style={s.card}>
-      <Text style={s.auto}>{dateOf(r).format('ddd, DD MMM')} · IN {displayTime(r.InTime)} / OUT {displayTime(r.OutTime)} · Not due for review</Text>
-    </View>)}
-  </View> : null}/>
+  </View>}/>
   <View style={s.footer}>
     <Text style={[s.small]}>
       {globalPending === null ? 'All-period review count unavailable.' : globalPending > 0 ? `${globalPending} day(s) require staff action across all periods.` : pendingCount > 0 ? `${pendingCount} day(s) require action.` : 'All required responses submitted.'}
@@ -1106,14 +1364,14 @@ export default function AttendanceHistory() {
                                     )}
                                 </View>
                             )}
-                            {dialog?.action === 'APPLY_LEAVE' && (
+                            {reason === 'Leave' && (
                                 <View style={s.actions}>
                                     {button('Full Day', () => setLeaveType('FULL_DAY'), leaveType === 'FULL_DAY' ? 'agree' : 'neutral')}
                                     {button('Half Day', () => setLeaveType('HALF_DAY'), leaveType === 'HALF_DAY' ? 'agree' : 'neutral')}
                                 </View>
                             )}
-                            {dialog && ['IN', 'BOTH'].includes(dialog.target) && renderCorrectionTime('IN', inTime)}
-                            {dialog && ['OUT', 'BOTH'].includes(dialog.target) && renderCorrectionTime('OUT', outTime)}
+                            {reason !== 'Leave' && dialog && ['IN', 'BOTH'].includes(dialog.target) && renderCorrectionTime('IN', inTime)}
+                            {reason !== 'Leave' && dialog && ['OUT', 'BOTH'].includes(dialog.target) && renderCorrectionTime('OUT', outTime)}
                             <Text style={s.label}>Reason *</Text>
                             <TouchableOpacity
                                 accessibilityRole="button"
@@ -1130,7 +1388,7 @@ export default function AttendanceHistory() {
                             </TouchableOpacity>
                             {reasonOpen && (
                                 <View style={s.reasonMenu}>
-                                    {CORRECTION_REASONS.map(option => (
+                                    {(dialog?.action === 'APPLY_LEAVE' ? ['Leave'] : dialog?.target === 'BOTH' && canLeave(dialog.item) ? [...CORRECTION_REASONS,'Leave'] : [...CORRECTION_REASONS]).map(option => (
                                         <TouchableOpacity
                                             key={option}
                                             accessibilityRole="button"
@@ -1139,6 +1397,7 @@ export default function AttendanceHistory() {
                                             onPress={() => {
                                                 setReason(option);
                                                 setReasonOpen(false);
+                                                if (option === 'Leave' && !leaveMasters.length) loadLeaveMasters();
                                             }}
                                             style={[s.reasonOption, reason === option && s.reasonSelected]}
                                         >
@@ -1149,6 +1408,26 @@ export default function AttendanceHistory() {
                                     ))}
                                 </View>
                             )}
+                            {reason === 'Leave' && <View>
+                                <Text style={s.label}>Leave Type *</Text>
+                                {leaveMasters.map(m => (
+                                    <TouchableOpacity
+                                        key={String(m.leave_type_id)}
+                                        accessibilityRole="button"
+                                        accessibilityState={{selected: selectedLeaveId === m.leave_type_id}}
+                                        disabled={saving || loadingLeaveMasters}
+                                        onPress={() => setSelectedLeaveId(m.leave_type_id)}
+                                        style={[s.reasonOption, selectedLeaveId === m.leave_type_id && s.reasonSelected]}
+                                    >
+                                        <Text style={[s.fieldValue, selectedLeaveId === m.leave_type_id && s.selectedOptionText]}>
+                                            {m.leave_type_name}
+                                        </Text>
+                                    </TouchableOpacity>
+                                ))}
+                                {loadingLeaveMasters && <View style={{padding: 10}}><ActivityIndicator color="#1559a1" /><Text style={s.small}>Loading leave types…</Text></View>}
+                                {!!leaveMasterError && <Text style={s.red}>{leaveMasterError}</Text>}
+                                {!loadingLeaveMasters && !leaveMasters.length && <TouchableOpacity disabled={saving} onPress={loadLeaveMasters}><Text style={s.blue}>Reload leave types</Text></TouchableOpacity>}
+                            </View>}
                             <Text style={s.label}>Remarks *</Text>
                             <TextInput
                                 multiline
@@ -1160,17 +1439,52 @@ export default function AttendanceHistory() {
                                 maxLength={Math.max(0, 500 - reason.length - 3)}
                                 editable={!saving}
                             />
+                            <Text style={s.label}>Attach proof</Text>
+                            {proof ? (
+                                <View style={s.correctionField}>
+                                    <Icon name="attach-file" size={20} color="#1559a1" />
+                                    <View style={s.flex}>
+                                        <Text numberOfLines={1} style={s.fieldValue}>{proof.name}</Text>
+                                        <Text style={s.small}>{Math.ceil(proof.size / 1024)} KB</Text>
+                                    </View>
+                                    <TouchableOpacity accessibilityLabel="Remove proof" disabled={saving || pickingProof} onPress={() => setProof(null)}>
+                                        <Icon name="close" size={20} color="#b54138" />
+                                    </TouchableOpacity>
+                                </View>
+                            ) : (
+                                <View style={{height: 50}} pointerEvents={saving || pickingProof ? 'none' : 'auto'}>
+                                    <WebView
+                                        source={{html: IMAGE_PICKER_HTML}}
+                                        originWhitelist={['*']}
+                                        onShouldStartLoadWithRequest={request => request.url === 'about:blank'}
+                                        onMessage={event => onProofMessage(event.nativeEvent.data)}
+                                        javaScriptEnabled
+                                        scrollEnabled={false}
+                                        allowFileAccess={false}
+                                        allowUniversalAccessFromFileURLs={false}
+                                        mixedContentMode="never"
+                                        style={{backgroundColor: 'transparent'}}
+                                    />
+                                </View>
+                            )}
+                            {pickingProof && <Text style={s.small}>Reading image…</Text>}
+                            {proof && <Image
+                                source={{uri: `data:${/\.png$/i.test(proof.name) ? 'image/png' : 'image/jpeg'};base64,${proof.base64}`}}
+                                style={{height: 110, width: '100%', marginTop: 6, borderRadius: 8}}
+                                resizeMode="contain"
+                            />}
+                            <Text style={s.small}>JPG, JPEG or PNG · Maximum 5 MB</Text>
                             <Text style={s.correctionHint}>
                                 Pending requests cannot be edited until reviewed by admin.
                             </Text>
                             <TouchableOpacity
-                                disabled={saving || !!timeTarget || reasonOpen}
+                                disabled={saving || pickingProof || !!timeTarget || reasonOpen || (reason === 'Leave' && (loadingLeaveMasters || !selectedLeaveId))}
                                 onPress={submit}
-                                style={[s.primary, (saving || !!timeTarget || reasonOpen) && s.disabled]}
+                                style={[s.primary, (saving || pickingProof || !!timeTarget || reasonOpen || (reason === 'Leave' && (loadingLeaveMasters || !selectedLeaveId))) && s.disabled]}
                             >
                                 {saving ? <ActivityIndicator color="white" /> : (
                                     <Text style={s.primaryText}>
-                                        {dialog?.action === 'APPLY_LEAVE' ? 'Submit Leave Request' : 'Submit Correction Request'}
+                                        {reason === 'Leave' ? 'Submit Leave Request' : 'Submit Correction Request'}
                                     </Text>
                                 )}
                             </TouchableOpacity>
@@ -1225,6 +1539,7 @@ const s = StyleSheet.create({
         borderColor: 'transparent'
     },
     counterGreen: { backgroundColor: '#e8f4eb' },
+    counterRed: { backgroundColor: '#fff0ef' },
     counterAmber: { backgroundColor: '#fff1df' },
     counterSelected: { borderColor: '#3984e8' },
     count: {
@@ -1260,6 +1575,9 @@ const s = StyleSheet.create({
         fontSize: 13,
         color: '#143253'
     },
+    sundayCard: {backgroundColor: '#f0f5fc', borderColor: '#cbdcf0'},
+    sundayText: {fontSize: 12, fontWeight: '600', color: '#1559a1'},
+    offRow: {flexDirection: 'row', alignItems: 'center', gap: 6, padding: 10},
     punchBlock: { borderTopWidth: 1, borderTopColor: '#edf1f5' },
     punchRow: {
         flexDirection: 'row',

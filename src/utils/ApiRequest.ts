@@ -33,8 +33,9 @@ export const axiosRequest = async (
       return response;
     },
     error => {
-      return Promise.reject(error.message);
-    },
+  console.log('API Error:', error?.response?.data);
+  return Promise.reject(error);
+},
   );
 
   switch (method) {
@@ -59,9 +60,9 @@ export const axiosRequest = async (
           return res;
         })
         .catch(err => {
-          console.log(err);
-          return err;
-        });
+  console.log('POST Error:', err?.response?.data);
+  throw err;
+});
 
     case Constant.API_REQUEST_METHOD.POST:
       console.log({url, params});

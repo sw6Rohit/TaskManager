@@ -507,57 +507,7 @@ const isCameraReady = hasPermission && !!device;
           <BackButton />
 
           <ScrollView contentContainerStyle={{paddingBottom: 20}}>
-            {/* Tabs */}
-            {/*  <View style={styles.tabWrapper}>
-              <View style={styles.tabBackground}>
-                <TouchableOpacity
-                  style={[
-                    styles.tabButton,
-                    { flexDirection: 'row' },
-                    selectedTab === 'Home' && styles.activeTabButton,
-                  ]}
-                  onPress={() => setSelectedTab('Home')}
-                >
-                  <MaterialCommunityIcons
-                    name="home-outline"
-                    size={20}
-                    color={selectedTab === 'Home' ? '#fff' : '#333'}
-                  />
-                  <Text
-                    style={[
-                      styles.tabText,
-                      selectedTab === 'Home' && styles.activeTabText,
-                    ]}
-                  >
-                    Home
-                  </Text>
-                </TouchableOpacity>
 
-                <TouchableOpacity
-                  style={[
-                    styles.tabButton,
-                    { flexDirection: 'row' },
-                    selectedTab === 'Office' && styles.activeTabButton,
-                  ]}
-                  onPress={() => setSelectedTab('Office')}
-                >
-                  <MaterialCommunityIcons
-                    name="office-building-outline"
-                    size={20}
-                    color={selectedTab === 'Office' ? '#fff' : '#333'}
-                  />
-                  <Text
-                    style={[
-                      styles.tabText,
-                      selectedTab === 'Office' && styles.activeTabText,
-                    ]}
-                  >
-                    Office
-                  </Text>
-                </TouchableOpacity>
-              </View>
-            </View>
- */}
             {/* Camera View */}
             <View style={styles.cameraContainer}>
               {photoPath ? (

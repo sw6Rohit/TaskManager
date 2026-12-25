@@ -1,45 +1,48 @@
-import React, {useEffect, useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {
   View,
   Text,
   TextInput,
   TouchableOpacity,
-  ImageBackground,
   StyleSheet,
   Alert,
   ActivityIndicator,
   StatusBar,
-  Dimensions,
-  Animated,
-  Image,
   Platform,
-  PermissionsAndroid,
-  Linking,
   ScrollView,
+  KeyboardAvoidingView,
+  SafeAreaView,
+  BackHandler,
 } from 'react-native';
 
 import {Formik} from 'formik';
 import * as Yup from 'yup';
 import Ionicons from 'react-native-vector-icons/Ionicons';
-import Colors from '../utils/Colors';
-import LinearGradient from 'react-native-linear-gradient';
 import {useDispatch, useSelector} from 'react-redux';
 import {useFocusEffect, useNavigation} from '@react-navigation/native';
 import {RootState} from '../redux/store';
-import {clearUser, setMenus, setUser} from '../redux/slices/userSlice';
+import {setMenus, setUser} from '../redux/slices/userSlice';
 import {axiosRequest} from '../utils/ApiRequest';
 import Constant from '../utils/Constant';
-import Url from '../utils/Url';
-import {showMessage} from 'react-native-flash-message';
-import Geolocation from '@react-native-community/geolocation';
 import {findCoordinates, getDistanceFromLatLonInMeter} from '../utils/Helper';
 import DeviceInfo from 'react-native-device-info';
-import {fetchSideBarMenu} from '../redux/slices/sideMenuSlice';
 
 const LoginSchema = Yup.object().shape({
-  User_Email_Id: Yup.string().required('User Id is required'),
+  User_Email_Id: Yup.string().trim().required('Enter your email, mobile number or user ID'),
   Password: Yup.string().required('Password is required'),
 });
+
+// Add your new screen names here when the screens are ready.
+const registrationOptions = [
+  {id: 'student', title: 'Student admission', subtitle: 'Join a course or enquire',
+    icon: 'school-outline', color: '#2858DF', background: '#EFF3FF', route: 'StudentRegistration'},
+  {id: 'job', title: 'Job / interview', subtitle: 'Apply for HR, faculty & other roles',
+    icon: 'briefcase-outline', color: '#B87932', background: '#FFF3E7', route: null},
+  {id: 'vendor', title: 'Vendor / services', subtitle: 'Work with us or offer services',
+    icon: 'storefront-outline', color: '#398566', background: '#EAF8F1', route: null},
+  {id: 'visitor', title: 'Guest / official visit', subtitle: 'Meeting, parent visit or inspection',
+    icon: 'person-outline', color: '#8660B5', background: '#F3EDFC', route: null},
+];
 
 const Login: React.FC = () => {
   const navigation: any = useNavigation();
@@ -47,15 +50,30 @@ const Login: React.FC = () => {
   // const { response, userData, loading, loginTime } = useSelector((state: RootState) => state.user);
 
   const [showPassword, setShowPassword] = useState(false);
+  const [showRegistration, setShowRegistration] = useState(false);
+  const passwordInput = useRef<TextInput>(null);
+
+  useFocusEffect(
+    React.useCallback(() => {
+      const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+        if (!showRegistration) return false;
+        setShowRegistration(false);
+        return true;
+      });
+      return () => subscription.remove();
+    }, [showRegistration]),
+  );
+
+  const openRegistration = (option: (typeof registrationOptions)[number]) => {
+    if (loading) return;
+    if (!option.route) {
+      Alert.alert('Coming soon', `${option.title} registration will be available soon.`);
+      return;
+    }
+    navigation.navigate(option.route);
+  };
   const [loading, setLoading] = useState(false);
-  const [isWithinRadius, setIsWithinRadius] = useState<any>(false);
-  const width = Dimensions.get('screen').width;
-  const [state, setValueState] = useState({
-    typing_email: false,
-    typing_password: false,
-    animation_login: new Animated.Value(width - 40),
-    enable: true,
-  });
+  const [, setIsWithinRadius] = useState<any>(false);
   const [appVersion, setAppVersion] = useState('');
   // console.log(userData,loginTime);
 
@@ -70,11 +88,6 @@ const Login: React.FC = () => {
     }
   }, [user]);
 
-  useFocusEffect(
-    React.useCallback(() => {
-      getGeofence();
-    }, [dispatch]),
-  );
   const checkGPSStatus = async () => {
     setLoading(true);
 
@@ -97,58 +110,6 @@ const Login: React.FC = () => {
     }
   };
 
-  const getGeofence = async () => {
-    if (!user?.userInfo?.geofence) {
-      return [];
-    }
-
-    return await axiosRequest(
-      `http://61.246.33.108:8069/api/geofencesbyid?ids=${user.userInfo?.geofence}`,
-      Constant.API_REQUEST_METHOD.GET,
-    )
-      .then(async ({data}) => {
-        if (data) {
-          try {
-            const coordinates: any = await findCoordinates();
-
-            const currentLat = Number(
-              coordinates?.coords?.latitude?.toFixed(6),
-            );
-            const currentLon = Number(
-              coordinates?.coords?.longitude?.toFixed(6),
-            );
-
-            const results = data.map(office => {
-              const dist = getDistanceFromLatLonInMeter(
-                currentLat,
-                currentLon,
-                office.Latitude,
-                office.Longitude,
-              );
-
-              return {
-                ...office,
-                distance: dist,
-                isWithinRadius: dist <= office.Radius,
-              };
-            });
-
-            // Optionally filter to just those within radius
-            const withinRadius = results.filter(r => r.isWithinRadius);
-            //   const sorted = results.sort((a, b) => a.distance - b.distance);
-            setIsWithinRadius(withinRadius);
-
-            return withinRadius;
-          } catch (error) {
-            console.error('Error getting distance:', error);
-            return [];
-          }
-        } else {
-          return [];
-        }
-      })
-      .catch(() => []);
-  };
 
   const handleLogin = async (values: {
     User_Email_Id: string;
@@ -157,8 +118,8 @@ const Login: React.FC = () => {
     setLoading(true);
 
     const payload = {
-      userName: values.User_Email_Id,
-      loginId: values.User_Email_Id,
+      userName: values.User_Email_Id.trim(),
+      loginId: values.User_Email_Id.trim(),
       password: values.Password,
     };
 
@@ -169,7 +130,7 @@ const Login: React.FC = () => {
         payload,
       );
 
-      console.log('Login Response =>', data);
+
 
       if (data?.isSuccess) {
         const userData = {
@@ -182,7 +143,7 @@ const Login: React.FC = () => {
           geofence: data.data.user.geofences_id,
           apkversion: data.data.user.apkVersion,
         };
-        console.log(data);
+
         dispatch(setUser(userData));
         dispatch(setMenus(data?.data?.menus));
       } else {
@@ -195,7 +156,7 @@ const Login: React.FC = () => {
     } catch (error: any) {
       setLoading(false);
 
-      console.log('Login Error =>', error);
+
 
       Alert.alert(
         'Error',
@@ -204,437 +165,223 @@ const Login: React.FC = () => {
     }
   };
 
+
   return (
-    <LinearGradient colors={Colors.colorGradient} style={styles.background}>
-      <ScrollView
-        contentContainerStyle={styles.scrollContainer}
-        showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled">
-        <View style={styles.container}>
-          <Text style={styles.title}>{'Login'}</Text>
-          <Text style={styles.subtitle}>
-            {'Task Management'}({appVersion})
-          </Text>
+    <SafeAreaView style={styles.screen}>
+      <StatusBar barStyle="dark-content" backgroundColor="#FFFFFF" />
+      <KeyboardAvoidingView
+        style={styles.flex}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <ScrollView
+          contentContainerStyle={styles.scroll}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          showsVerticalScrollIndicator={false}>
+          <View style={styles.content}>
+            <View style={styles.brandRow}>
+              <View style={styles.brandIcon}>
+                <Text style={styles.brandMark}>u</Text>
+              </View>
+              <View>
+                <Text style={styles.brand}>University99</Text>
+                <Text style={styles.brandCaption}>Welcome to your campus</Text>
+              </View>
+            </View>
 
-          <Formik
-            initialValues={{User_Email_Id: '', Password: ''}}
-            onSubmit={handleLogin}
-            validationSchema={LoginSchema}>
-            {({
-              handleChange,
-              handleBlur,
-              handleSubmit,
-              values,
-              errors,
-              touched,
-            }) => (
-              <Animated.View style={styles.formContainer}>
-                <View style={styles.noticeContainer}>
-                  <Text style={styles.noticeText}>
-                    📢 Last Date of Online ITI Admission is
-                  </Text>
-                  <Text style={styles.noticeDate}>16 June 2026</Text>
-                </View>
-
-                <Text style={styles.loginTitle}>Login</Text>
-
-                <Text style={styles.loginSubtitle}>
-                  Enter your email ID or mobile no.
-                </Text>
-
-                <Text style={styles.label}>Email ID or Mobile No</Text>
-
-                <View style={styles.inputBox}>
-                  <TextInput
-                    style={styles.inputField}
-                    value={values.User_Email_Id}
-                    onChangeText={handleChange('User_Email_Id')}
-                    onBlur={handleBlur('User_Email_Id')}
-                    placeholder="Email ID or Mobile No"
-                    placeholderTextColor="#999"
-                  />
-
-                  {values.User_Email_Id?.length > 0 && (
-                    <Ionicons
-                      name="checkmark-circle"
-                      size={30}
-                      color="#16A34A"
-                    />
-                  )}
-                </View>
-
-                {touched.User_Email_Id && errors.User_Email_Id && (
-                  <Text style={styles.errorText}>{errors.User_Email_Id}</Text>
-                )}
-
-                <Text style={styles.label}>Password</Text>
-
-                <View style={styles.inputBox}>
-                  <TextInput
-                    style={styles.inputField}
-                    value={values.Password}
-                    secureTextEntry={!showPassword}
-                    onChangeText={handleChange('Password')}
-                    onBlur={handleBlur('Password')}
-                    placeholder="Password"
-                    placeholderTextColor="#999"
-                  />
-
+            {showRegistration ? (
+              <View style={styles.main}>
+                <TouchableOpacity
+                  style={styles.back}
+                  accessibilityRole="button"
+                  accessibilityLabel="Back to login"
+                  onPress={() => setShowRegistration(false)}>
+                  <Ionicons name="arrow-back-outline" size={18} color="#63728B" />
+                  <Text style={styles.backText}>Login</Text>
+                </TouchableOpacity>
+                <Text accessibilityRole="header" style={styles.heading}>New here?</Text>
+                <Text style={styles.description}>Tell us what brings you here.</Text>
+                {registrationOptions.map(option => (
                   <TouchableOpacity
-                    onPress={() => setShowPassword(!showPassword)}>
-                    <Ionicons
-                      name={showPassword ? 'eye-off-outline' : 'eye-outline'}
-                      size={28}
-                      color="#888"
-                    />
+                    key={option.id}
+                    style={styles.option}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${option.title}. ${option.subtitle}${!option.route ? '. Coming soon' : ''}`}
+                    onPress={() => openRegistration(option)}>
+                    <View style={[styles.optionIcon, {backgroundColor: option.background}]}>
+                      <Ionicons name={option.icon} size={23} color={option.color} />
+                    </View>
+                    <View style={styles.optionCopy}>
+                      <Text style={styles.optionTitle}>{option.title}</Text>
+                      <Text style={styles.optionSubtitle}>{option.subtitle}</Text>
+                    </View>
+                    <Ionicons name="chevron-forward-outline" size={19} color="#98A5B8" />
                   </TouchableOpacity>
-                </View>
+                ))}
+                <Text style={styles.note}>Already have an account? Use your existing login.</Text>
+              </View>
+            ) : (
+              <View style={styles.main}>
+                <Text accessibilityRole="header" style={styles.heading}>Welcome back</Text>
+                <Text style={styles.description}>Login to continue.</Text>
+                <Formik
+                  initialValues={{User_Email_Id: '', Password: ''}}
+                  validationSchema={LoginSchema}
+                  onSubmit={handleLogin}>
+                  {({handleChange, handleBlur, handleSubmit, values, errors, touched}) => (
+                    <View>
+                      <Text style={styles.label}>Mobile / Email / User ID</Text>
+                      <View style={[
+                        styles.inputBox,
+                        touched.User_Email_Id && errors.User_Email_Id ? styles.invalid : null,
+                      ]}>
+                        <TextInput
+                          style={styles.input}
+                          value={values.User_Email_Id}
+                          onChangeText={handleChange('User_Email_Id')}
+                          onBlur={handleBlur('User_Email_Id')}
+                          placeholder="Enter your login ID"
+                          placeholderTextColor="#94A3B8"
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          editable={!loading}
+                          textContentType="username"
+                          autoComplete="username"
+                          returnKeyType="next"
+                          blurOnSubmit={false}
+                          onSubmitEditing={() => passwordInput.current?.focus()}
+                          accessibilityLabel="Mobile, email or user ID"
+                        />
+                      </View>
+                      {touched.User_Email_Id && errors.User_Email_Id ? (
+                        <Text accessibilityRole="alert" style={styles.error}>{errors.User_Email_Id}</Text>
+                      ) : null}
 
-                {touched.Password && errors.Password && (
-                  <Text style={styles.errorText}>{errors.Password}</Text>
-                )}
+                      <Text style={[styles.label, styles.passwordLabel]}>Password</Text>
+                      <View style={[
+                        styles.inputBox,
+                        touched.Password && errors.Password ? styles.invalid : null,
+                      ]}>
+                        <TextInput
+                          ref={passwordInput}
+                          style={styles.input}
+                          value={values.Password}
+                          secureTextEntry={!showPassword}
+                          onChangeText={handleChange('Password')}
+                          onBlur={handleBlur('Password')}
+                          placeholder="Enter password"
+                          placeholderTextColor="#94A3B8"
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          editable={!loading}
+                          textContentType="password"
+                          autoComplete="current-password"
+                          returnKeyType="go"
+                          onSubmitEditing={() => {if (!loading) handleSubmit();}}
+                          accessibilityLabel="Password"
+                        />
+                        <TouchableOpacity
+                          style={styles.eye}
+                          disabled={loading}
+                          accessibilityRole="button"
+                          accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
+                          onPress={() => setShowPassword(value => !value)}>
+                          <Ionicons
+                            name={showPassword ? 'eye-off-outline' : 'eye-outline'}
+                            size={21}
+                            color="#7C8AA2"
+                          />
+                        </TouchableOpacity>
+                      </View>
+                      {touched.Password && errors.Password ? (
+                        <Text accessibilityRole="alert" style={styles.error}>{errors.Password}</Text>
+                      ) : null}
 
-                <View style={styles.optionsRow}>
-                  <TouchableOpacity style={styles.rememberRow}>
-                    <Ionicons name="checkbox" size={24} color="#6D28D9" />
-                    <Text style={styles.rememberText}>Keep me logged in</Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity onPress={ ()=> navigation.navigate('ForgotPassword')}>
-                    <Text style={styles.forgotText}>Forgot Password?</Text>
-                  </TouchableOpacity>
-                </View>
-
-                <TouchableOpacity
-                  style={styles.signInButton}
-                  disabled={loading}
-                  onPress={() => handleSubmit()}>
-                  {loading ? (
-                    <ActivityIndicator color="#fff" />
-                  ) : (
-                    <Text style={styles.signInText}>Sign In</Text>
+                      <TouchableOpacity
+                        style={styles.forgot}
+                        disabled={loading}
+                        accessibilityRole="button"
+                        onPress={() => navigation.navigate('ForgotPassword')}>
+                        <Text style={styles.link}>Forgot password?</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        accessibilityRole="button"
+                        accessibilityState={{disabled: loading, busy: loading}}
+                        style={[styles.button, loading && styles.disabled]}
+                        disabled={loading}
+                        onPress={() => handleSubmit()}>
+                        {loading ? <ActivityIndicator color="#FFFFFF" /> : (
+                          <Text style={styles.buttonText}>Login</Text>
+                        )}
+                      </TouchableOpacity>
+                    </View>
                   )}
-                </TouchableOpacity>
+                </Formik>
 
-                <View style={styles.orContainer}>
-                  <View style={styles.line} />
-                  <Text style={styles.orText}>OR</Text>
-                  <View style={styles.line} />
+                <View style={styles.newSection}>
+                  <Text style={styles.newText}>
+                    <Text style={styles.newEmphasis}>New here?</Text> Let’s get you started.
+                  </Text>
+                  <TouchableOpacity
+                    style={[styles.secondaryButton, loading && styles.disabled]}
+                    disabled={loading}
+                    accessibilityRole="button"
+                    onPress={() => setShowRegistration(true)}>
+                    <Text style={styles.secondaryText}>Create an account</Text>
+                  </TouchableOpacity>
+                  <Text style={styles.categories}>Admission · Jobs · Vendors · Visitors</Text>
                 </View>
-
-                <TouchableOpacity style={styles.googleButton}>
-                  <Ionicons name="logo-google" size={24} color="#DB4437" />
-                  <Text style={styles.googleText}>Sign in with Google</Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={styles.registerCard}
-                  onPress={() => {
-                    navigation.navigate('StudentRegistration');
-                  }}>
-                  <View>
-                    <Text style={styles.registerTitle}>
-                      New Admission User?
-                    </Text>
-
-                    <Text style={styles.registerLink}>Register Here.</Text>
-                  </View>
-
-                  <Ionicons name="arrow-forward" size={28} color="#6D28D9" />
-                </TouchableOpacity>
-              </Animated.View>
+              </View>
             )}
-          </Formik>
-        </View>
-      </ScrollView>
-      <View style={{alignSelf: 'center', paddingVertical: 5}}>
-        <Text style={{color: '#000', fontSize: 12, fontWeight: '700'}}>
-          App Version: {appVersion}
-        </Text>
-      </View>
-    </LinearGradient>
+            <Text style={styles.footer}>
+              University99{appVersion ? ` · v${appVersion}` : ''}
+            </Text>
+          </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
   );
 };
 
 const styles = StyleSheet.create({
-  background: {
-    flex: 1,
-    // justifyContent: 'center',
-    // alignItems: 'center',
-  },
-  loginButtonGradient: {
-    paddingVertical: 15,
-    alignItems: 'center',
-  },
-  inputContainer: {
-    width: '80%',
-  },
-  overlay: {
-    flex: 1,
-    width: '100%',
-  },
-  scrollContainer: {
-    flexGrow: 1,
-  },
-  container: {
-    width: '100%',
-    minHeight: '100%',
-    backgroundColor: 'rgba(255,255,255,0.99)',
-    paddingVertical: 30,
-    alignItems: 'center',
-  },
-  title: {
-    fontSize: 32,
-    fontWeight: 'bold',
-    color: '#333',
-    marginBottom: 5,
-  },
-  subtitle: {
-    fontSize: 16,
-    color: '#666',
-    marginBottom: 20,
-  },
-  input: {
-    color: '#000',
-    width: '100%',
-    borderWidth: 1,
-    borderColor: '#ddd',
-    padding: 15,
-    borderRadius: 25,
-    backgroundColor: '#fff',
-    fontSize: 16,
-    marginBottom: 15,
-    elevation: 10,
-  },
-  passwordContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    width: '100%',
-    borderWidth: 1,
-    borderColor: '#ddd',
-    borderRadius: 25,
-    backgroundColor: '#fff',
-    marginBottom: 15,
-    elevation: 10,
-  },
-  passwordInput: {
-    flex: 1,
-    padding: 15,
-    fontSize: 16,
-    color: '#000',
-  },
-  eyeIcon: {
-    padding: 15,
-  },
-  errorText: {
-    color: 'red',
-    fontSize: 14,
-    marginBottom: 10,
-  },
-  loginButton: {
-    backgroundColor: Colors.grad1,
-    paddingVertical: 15,
-    borderRadius: 25,
-    alignItems: 'center',
-    width: '100%',
-    marginTop: 10,
-    shadowColor: Colors.grad1,
-    shadowOpacity: 0.6,
-    shadowRadius: 10,
-    elevation: 8,
-  },
-  loginButtonText: {
-    color: 'white',
-    fontSize: 18,
-    fontWeight: 'bold',
-  },
-  logo: {
-    width: 150,
-    height: 120,
-    alignSelf: 'center',
-    marginVertical: 10,
-    resizeMode: 'contain',
-  },
-  animation: {
-    backgroundColor: '#93278f',
-    paddingVertical: 10,
-    marginTop: 30,
-    borderRadius: 100,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  topImageContainer: {width: '100%', position: 'absolute', top: 0},
-  topImage: {
-    width: '100%',
-    height: 150,
-  },
-  leftVectorContainer: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    zIndex: 0,
-    borderTopRightRadius: 25,
-    width: 50,
-  },
-
-  leftVectorImage: {
-    height: 250,
-    width: 150,
-  },
-  formContainer: {
-    width: '90%',
-  },
-
-  noticeContainer: {
-    backgroundColor: '#EF0000',
-    borderRadius: 10,
-    padding: 18,
-    marginBottom: 25,
-  },
-
-  noticeText: {
-    color: '#fff',
-    fontWeight: '700',
-    fontSize: 18,
-  },
-
-  noticeDate: {
-    color: '#FFFF00',
-    fontSize: 22,
-    fontWeight: '700',
-    marginTop: 4,
-  },
-
-  loginTitle: {
-    fontSize: 42,
-    fontWeight: '700',
-    color: '#002B5B',
-  },
-
-  loginSubtitle: {
-    color: '#64748B',
-    fontSize: 18,
-    marginBottom: 20,
-  },
-
-  label: {
-    color: '#64748B',
-    marginBottom: 8,
-    fontWeight: '600',
-  },
-
-  inputBox: {
-    borderWidth: 1,
-    borderColor: '#D6DCE5',
-    borderRadius: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 15,
-    height: 65,
-    marginBottom: 12,
-  },
-
-  inputField: {
-    flex: 1,
-    color: '#000',
-    fontSize: 18,
-  },
-
-  optionsRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginVertical: 15,
-  },
-
-  rememberRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-
-  rememberText: {
-    marginLeft: 8,
-    color: '#475569',
-    fontSize: 16,
-    fontWeight: '600',
-  },
-
-  forgotText: {
-    color: '#5B2EFF',
-    fontWeight: '700',
-  },
-
-  signInButton: {
-    backgroundColor: '#6D28D9',
-    borderRadius: 10,
-    height: 60,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-
-  signInText: {
-    color: '#fff',
-    fontSize: 22,
-    fontWeight: '700',
-  },
-
-  orContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginVertical: 25,
-  },
-
-  line: {
-    flex: 1,
-    height: 1,
-    backgroundColor: '#D1D5DB',
-  },
-
-  orText: {
-    marginHorizontal: 15,
-    fontWeight: '700',
-    color: '#64748B',
-  },
-
-  googleButton: {
-    borderWidth: 1,
-    borderColor: '#D6DCE5',
-    borderRadius: 10,
-    height: 60,
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 15,
-  },
-
-  googleText: {
-    marginLeft: 10,
-    fontSize: 16,
-    color: '#111827',
-  },
-
-  registerCard: {
-    marginTop: 25,
-    borderWidth: 1,
-    borderColor: '#F5C266',
-    backgroundColor: '#FFF8E8',
-    borderRadius: 10,
-    padding: 18,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-
-  registerTitle: {
-    fontSize: 18,
-    fontWeight: '700',
-    color: '#0F172A',
-  },
-
-  registerLink: {
-    color: '#5B2EFF',
-    fontWeight: '700',
-    marginTop: 4,
-  },
+  flex: {flex: 1},
+  screen: {flex: 1, backgroundColor: '#FFFFFF'},
+  scroll: {flexGrow: 1, paddingHorizontal: 27, paddingTop: 30, paddingBottom: 25},
+  content: {width: '100%', maxWidth: 410, alignSelf: 'center', flexGrow: 1},
+  brandRow: {flexDirection: 'row', alignItems: 'center'},
+  brandIcon: {width: 38, height: 38, borderRadius: 12, backgroundColor: '#2858DF', alignItems: 'center', justifyContent: 'center', marginRight: 10},
+  brandMark: {fontSize: 27, lineHeight: 32, fontWeight: '700', color: '#FFFFFF'},
+  brand: {fontSize: 20, letterSpacing: -0.7, fontWeight: '700', color: '#18243B'},
+  brandCaption: {fontSize: 10, color: '#718096', marginTop: 2},
+  main: {paddingTop: 45},
+  heading: {fontSize: 30, fontWeight: '700', letterSpacing: -1, color: '#18243B', marginBottom: 11},
+  description: {fontSize: 13, lineHeight: 21, color: '#718096', marginBottom: 29},
+  label: {fontSize: 12, fontWeight: '600', color: '#18243B', marginBottom: 8},
+  passwordLabel: {marginTop: 20},
+  inputBox: {minHeight: 52, flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderColor: '#E3E9F1', borderRadius: 12, backgroundColor: '#F9FBFD'},
+  input: {flex: 1, minWidth: 0, fontSize: 16, color: '#18243B', paddingHorizontal: 14, paddingVertical: 14, minHeight: 52},
+  eye: {width: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center', marginRight: 4},
+  invalid: {borderColor: '#C54C42'},
+  error: {fontSize: 12, lineHeight: 18, color: '#A44E43', marginTop: 7},
+  forgot: {alignSelf: 'flex-end', minHeight: 44, justifyContent: 'center', marginTop: 6, marginBottom: 14},
+  link: {fontSize: 12, color: '#2858DF'},
+  button: {minHeight: 52, paddingHorizontal: 16, paddingVertical: 14, borderRadius: 12, backgroundColor: '#2858DF', alignItems: 'center', justifyContent: 'center'},
+  buttonText: {fontSize: 14, fontWeight: '700', color: '#FFFFFF'},
+  disabled: {opacity: 0.5},
+  newSection: {marginTop: 32, paddingTop: 28, borderTopWidth: 1, borderTopColor: '#E3E9F1'},
+  newText: {fontSize: 12, color: '#718096', textAlign: 'center', marginBottom: 13, lineHeight: 20},
+  newEmphasis: {fontWeight: '600', color: '#18243B'},
+  secondaryButton: {minHeight: 52, padding: 14, borderWidth: 1, borderColor: '#D9E3FF', borderRadius: 12, alignItems: 'center', justifyContent: 'center'},
+  secondaryText: {fontSize: 14, fontWeight: '600', color: '#2858DF'},
+  categories: {fontSize: 10, textAlign: 'center', lineHeight: 18, color: '#8794A8', marginTop: 14},
+  footer: {fontSize: 10, lineHeight: 17, color: '#99A3B4', textAlign: 'center', paddingTop: 32, marginTop: 'auto'},
+  back: {minHeight: 44, flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', marginTop: -20, marginBottom: 18},
+  backText: {fontSize: 13, color: '#63728B', marginLeft: 8},
+  option: {minHeight: 82, paddingVertical: 17, paddingHorizontal: 15, borderWidth: 1, borderColor: '#E3E9F1', borderRadius: 14, flexDirection: 'row', alignItems: 'center', marginBottom: 11},
+  optionIcon: {width: 43, height: 43, borderRadius: 12, alignItems: 'center', justifyContent: 'center', marginRight: 14},
+  optionCopy: {flex: 1, paddingRight: 5},
+  optionTitle: {fontSize: 14, fontWeight: '600', color: '#18243B'},
+  optionSubtitle: {fontSize: 11, lineHeight: 17, color: '#718096', marginTop: 5},
+  note: {fontSize: 11, lineHeight: 18, color: '#8D99AA', marginTop: 19},
 });
 
 export default Login;

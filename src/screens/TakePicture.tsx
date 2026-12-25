@@ -170,7 +170,7 @@ const TakePicture = () => {
       
 
 
-      await axiosRequest('http://61.246.33.108:8069/savecapture', Constant.API_REQUEST_METHOD.POST, param)
+      await axiosRequest('https://studentapinew.university99.com/api/savecapture', Constant.API_REQUEST_METHOD.POST, param)
         .then(({ data }) => {
           console.log(data);
 

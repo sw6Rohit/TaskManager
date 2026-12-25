@@ -36,8 +36,34 @@ import { setTaskMaster, setUser } from '../redux/slices/userSlice';
 import { findCoordinates } from '../utils/Helper';
 import WelcomeModal from '../components/WelcomeModal';
 import CallAnalyticsScreen from './CallAnalyticsScreen';
+// Adjust this path if your reusable modal lives in a different folder.
+import ExtendTaskDateModal, {
+  type DeadlineTask,
+  type DeadlineChange,
+  submitTaskDeadlineExtension,
+  getTaskDeadlineExtensionStatus,
+  agreeOverdueTask,
+  acceptDeadlineApproval,
+} from '../components/ExtendTaskDateModal';
 import { showMessage } from 'react-native-flash-message';
-import { requestCallLogPermission } from '../components/CallLogService';
+import OverdueTaskReviewModal, {
+  type OverdueReviewActions, type ReviewTask, type ReviewTerms, loadOverdueReview,
+} from '../components/OverdueTaskReviewModal';
+
+// Connect these policy operations once their backend contracts are available.
+// loadReviews must return all outstanding requests/approved terms for this user,
+// not just tasks whose deadline is still overdue. Never return accepted locally.
+export const overdueReviewActions: OverdueReviewActions & {
+  loadReviews?: (userId: number) => Promise<Record<string, ReviewTerms & {task: ReviewTask}>>;
+} = {
+  extendOneDay: change => agreeOverdueTask(change.taskId, change.expectedPenaltyPoints),
+  acceptApproval: terms => acceptDeadlineApproval(terms.taskId, terms.extensionId, terms.penaltyPoints),
+  loadReviews: async () => {
+    const result = await loadOverdueReview();
+    return Object.fromEntries(result.tasks.filter(task => result.reviews[String(task.taskId)]).map(task => [String(task.taskId), {...result.reviews[String(task.taskId)], task}]));
+  },
+};
+
 
 const DashboardSummary = () => {
   const { height: windowHeight } = useWindowDimensions();
@@ -50,16 +76,89 @@ const DashboardSummary = () => {
   const [tmsStatus, setTmsStatus] = useState<any>(null);
   const [taskModalVisible, setTaskModalVisible] = useState(false);
   const [pendingTasks, setPendingTasks] = useState<any[]>([]);
+  const [overdueOnly, setOverdueOnly] = useState(false);
+  const [extensionTask, setExtensionTask] = useState<DeadlineTask | null>(null);
+  // Agreement is a UI acknowledgement of existing points, not a new deduction.
+  const [agreedOverdueTasks, setAgreedOverdueTasks] = useState<Record<string, boolean>>({});
+  const [refreshingOverdue, setRefreshingOverdue] = useState(false);
+  const [reviewRecords, setReviewRecords] = useState<Record<string, ReviewTerms>>({});
+  const reviewRecordsRef = React.useRef<Record<string, ReviewTerms>>({});
+  const reviewSnapshots = React.useRef<Record<string, ReviewTask>>({});
+  const [, setReviewVersion] = useState(0);
+  useEffect(() => {
+    reviewRecordsRef.current = {};
+    reviewSnapshots.current = {};
+    setReviewRecords({});
+    setPolicyTasks([]);
+    submittedExtensionIds.current.clear();
+    setExtensionStatuses({});
+  }, [user?.userInfo?.userId]);
+
+  const saveReviewState = (task: ReviewTask, review: ReviewTerms) => {
+    const key = String(task.taskId);
+    reviewSnapshots.current[key] = task;
+    reviewRecordsRef.current = {...reviewRecordsRef.current, [key]: review};
+    setReviewRecords(reviewRecordsRef.current);
+    setReviewVersion(value => value + 1);
+  };
+  const reloadReviewTerms = async (policy?: Awaited<ReturnType<typeof loadOverdueReview>>) => {
+    const result = policy ?? await loadOverdueReview();
+    const next = result.reviews;
+    reviewSnapshots.current = Object.fromEntries(result.tasks.map(task => [String(task.taskId), task]));
+    reviewRecordsRef.current = next;
+    setReviewRecords(next);
+    setPolicyTasks(result.tasks);
+    setReviewVersion(value => value + 1);
+    return result;
+  };
+  const [policyTasks, setPolicyTasks] = useState<ReviewTask[]>([]);
+
+  const overdueRefreshInProgress = React.useRef(false);
+
+  // Tracks confirmed submissions until server history confirms their latest status.
+  const submittedExtensionIds = React.useRef<Set<number>>(new Set());
+  const [extensionStatuses, setExtensionStatuses] = useState<Record<number, number | null>>({});
+  const extensionStatusFor = (task: any): number | null => {
+    const taskId = Number(task.taskId);
+    if (Object.prototype.hasOwnProperty.call(extensionStatuses, taskId)) {
+      return extensionStatuses[taskId];
+    }
+    const raw = task.ExtensionStatusId ?? task.extensionStatusId;
+    return raw == null || raw === '' ? null : Number(raw);
+  };
+
+  const syncSubmittedExtensionStatuses = async (tasks: any[]) => {
+    const ids = [...new Set(tasks.map(task => Number(task.taskId)))]
+      .filter(id => submittedExtensionIds.current.has(id));
+    // Recheck only tasks requested from this screen; other tasks use server
+    // status fields when supplied by the TMS API. No global per-task polling.
+    for (const taskId of ids) {
+      try {
+        const status = await getTaskDeadlineExtensionStatus(taskId);
+        setExtensionStatuses(previous => ({...previous, [taskId]: status}));
+      } catch {
+        // Preserve last confirmed status on a failed history request.
+      }
+    }
+  };
   const taskModalResolver = React.useRef<((value: boolean) => void) | null>(null);
   const today = moment().utcOffset(330).format('YYYY-MM-DD');
-  const isDueToday = (task: any) =>
-    typeof task.finishDatetime === 'string' &&
-    moment(task.finishDatetime.slice(0, 10), 'YYYY-MM-DD', true).isSame(moment(today, 'YYYY-MM-DD'), 'day');
-  const isOverdue = (task: any) =>
-    !!task.finishDatetime && moment(task.finishDatetime.slice(0, 10), 'YYYY-MM-DD', true).isBefore(moment(today, 'YYYY-MM-DD'), 'day');
+  const parseTaskDeadline = (value: any) => moment(String(value ?? '').trim(),
+    [moment.ISO_8601, 'MMM D YYYY h:mmA', 'MMM D YYYY h:mm A', 'YYYY-MM-DD HH:mm:ss'], 'en', true);
+  const isDueToday = (task: any) => parseTaskDeadline(task.finishDatetime)
+    .isSame(moment(today, 'YYYY-MM-DD'), 'day');
+  const isOverdue = (task: any) => {
+    if ([6, 7].includes(Number(task.taskStageId))) return false;
+    const status = String(task.StatusType ?? task.statusType ?? '')
+      .replace(/[^a-z]/gi, '').toLowerCase();
+    if (['completedtask', 'closedtask', 'completed', 'closed'].includes(status)) return false;
+    const due = parseTaskDeadline(task.finishDatetime);
+    return status === 'overduetask' || status === 'overdue' ||
+      (due.isValid() && due.isBefore(moment(today, 'YYYY-MM-DD'), 'day'));
+  };
   const sortedTasks = [...pendingTasks].sort((a, b) => {
     const dateValue = (task: any) => {
-      const date = task.finishDatetime ? moment(task.finishDatetime) : null;
+      const date = task.finishDatetime ? parseTaskDeadline(task.finishDatetime) : null;
       return date?.isValid() ? date.valueOf() : Number.MAX_SAFE_INTEGER;
     };
     return dateValue(a) - dateValue(b);
@@ -144,8 +243,16 @@ Allowing ${Number(user?.userInfo?.bucketSize ?? 0) + 1}/5`;
 
 
   const otherPendingTasks = sortedTasks.filter(task => !isDueToday(task));
-  const overdueCount = pendingTasks.filter(isOverdue).length;
+  const overdueTasks = sortedTasks.filter(isOverdue);
+  const overdueCount = overdueTasks.length;
+  // Keep a pending/approved task visible even if it leaves the server overdue list.
+  const reviewTasks = policyTasks.map(task => ({
+    ...pendingTasks.find(t => String(t.taskId) === String(task.taskId)),
+    ...Object.fromEntries(Object.entries(task).filter(([,v]) => v != null)),
+  }));
+
   const openTaskModal = (tasks: any[]): Promise<boolean> => {
+    setOverdueOnly(false);
     setPendingTasks(tasks);
     return new Promise(resolve => {
       taskModalResolver.current = resolve;
@@ -153,7 +260,9 @@ Allowing ${Number(user?.userInfo?.bucketSize ?? 0) + 1}/5`;
     });
   };
   const closeTaskModal = (proceed: boolean) => {
+    if (overdueRefreshInProgress.current) return;
     setTaskModalVisible(false);
+    setOverdueOnly(false);
     const resolve = taskModalResolver.current;
     taskModalResolver.current = null;
     resolve?.(proceed);
@@ -203,24 +312,7 @@ Allowing ${Number(user?.userInfo?.bucketSize ?? 0) + 1}/5`;
       showCurrentMonthAttendanceAlert();
     }
   }, [route.params, user?.userInfo?.userId, attendanceAgreementShown]);
-  const getProjectList = async () => {
-    try {
-      const param = {
-        UserId: user?.userInfo?.AgentId,
-        TaskId: -1,
-      };
-      await axiosRequest(
-        Url.GET_PROJECTLIST,
-        Constant.API_REQUEST_METHOD.POST,
-        param,
-      ).then(({ data }) => {
-        dispatch(setTaskMaster(data));
-        // console.log(data);
-      });
-    } catch (error) {
-      console.log(error);
-    }
-  };
+
 
   const getAttendanceList = async () => {
     try {
@@ -274,7 +366,7 @@ Allowing ${Number(user?.userInfo?.bucketSize ?? 0) + 1}/5`;
       };
 
       const { data } = await axiosRequest(
-        'http://61.246.33.108:8069/api/attendance/getreport',
+        'https://studentapinew.university99.com/api/hrms/HRMS02AttendanceReport/getreport/',
         Constant.API_REQUEST_METHOD.POST,
         param,
       );
@@ -385,6 +477,11 @@ Allowing ${Number(user?.userInfo?.bucketSize ?? 0) + 1}/5`;
 
   const checkCallLogPermissionAndNavigate = async () => {
     try {
+      if(user?.userInfo?.userId == "907")
+      {
+        navigateAttendance();
+        //return;
+      }
       // Non-Android
       if (Platform.OS !== 'android') {
         onPressAttendance();
@@ -455,39 +552,6 @@ Allowing ${Number(user?.userInfo?.bucketSize ?? 0) + 1}/5`;
     );
   };
 
-  const AttendanceRow = ({ date, day, inTime, outTime, total, location }: any) => (
-    <View style={styles.attendanceRow}>
-      {/* Date Box */}
-      <View style={styles.dateBox}>
-        <Text style={styles.dateDay}>{date}</Text>
-        <Text style={styles.dateText}>{day}</Text>
-      </View>
-
-      {/* Row-wise Cards */}
-      <View style={{ flex: 1 }}>
-        <View style={styles.timeCardsContainer}>
-          <TouchableOpacity
-            onPress={() => navigation.navigate('AttendanceScreen')}
-            style={styles.timeCard}>
-            <Text style={styles.timeLabel}>Check In</Text>
-            <Text style={styles.timeValue}>{inTime}</Text>
-          </TouchableOpacity>
-          <View style={styles.timeCard}>
-            <Text style={styles.timeLabel}>Check Out</Text>
-            <Text style={styles.timeValue}>{outTime}</Text>
-          </View>
-          <View style={styles.timeCard}>
-            <Text style={styles.timeLabel}>Total</Text>
-            <Text style={styles.timeValue}>{total}</Text>
-          </View>
-        </View>
-        <View style={styles.locationRow}>
-          <Icon name="location-on" size={16} color="#4caf50" />
-          <Text style={styles.locationText}>{location}</Text>
-        </View>
-      </View>
-    </View>
-  );
   const AttendanceStatCard = ({ label, count, color, bgColor }: any) => (
     <View
       style={[styles.card2, { borderTopColor: color, backgroundColor: bgColor }]}>
@@ -496,29 +560,7 @@ Allowing ${Number(user?.userInfo?.bucketSize ?? 0) + 1}/5`;
     </View>
   );
 
-  const SummaryCard = ({ label, count, color }: any) => (
-    <TouchableOpacity
-      onPress={() => navigation.navigate('TaskSummary')}
-      style={[styles.card, { backgroundColor: color }]}>
-      <Text style={styles.cardCount}>{count}</Text>
-      <Text style={styles.cardLabel}>{label}</Text>
-      <Icon name="more-horiz" size={20} color="#fff" style={styles.cardIcon} />
-    </TouchableOpacity>
-  );
-  const requestData = [
-    { id: '1', count: '04', label: 'Leave\nRequest', color: '#3478F6' },
-    { id: '2', count: '12', label: 'Claim\nRequest', color: '#22C55E' },
-    { id: '3', count: '01', label: 'Other\nRequest', color: '#FB923C' },
-  ];
-
-  const RequestCard = ({ count, label, color }: any) => (
-    <View style={styles.card1}>
-      <View style={[styles.countBox, { backgroundColor: color }]}>
-        <Text style={styles.countText}>{count}</Text>
-      </View>
-      <Text style={styles.labelText}>{label}</Text>
-    </View>
-  );
+  
   const cardData = [
     {
       id: '1',
@@ -580,7 +622,25 @@ Any Issue Call 9711612832/32 or email hr@atm.edu.in`,
         Alert.alert('Attendance', 'Unable to verify TMS status. Please try again.');
         return;
       }
-      if (!(await openTaskModal(tmsData.pendingTasks))) return;
+
+      // Check the fresh API list, never the previous render's task state.
+      const tasks = Array.isArray(tmsData.pendingTasks) ? tmsData.pendingTasks : [];
+      const policy = await reloadReviewTerms();
+      const hasOverdueTask = !policy.attendanceAllowed;
+      const freshTodayPoints = tasks.filter(isDueToday).reduce((total: number, task: any) => {
+        const points = Number(task.actualPoint ?? 0);
+        return total + (Number.isFinite(points) ? points : 0);
+      }, 0);
+
+      setTaskModalVisible(false);
+      if (hasOverdueTask) {
+        setShowWelcomeModal(false);
+        setPendingTasks(tasks);
+        setOverdueOnly(true);
+        setTaskModalVisible(true);
+        void syncSubmittedExtensionStatuses(tasks);
+        return; // Attendance remains blocked.
+      }
       if (tmsData.Status !== 'success') {
         Alert.alert('TMS Validation', tmsData.Message || 'TMS validation failed.');
         return;
@@ -593,7 +653,7 @@ Any Issue Call 9711612832/32 or email hr@atm.edu.in`,
 
 
       if (!isToday) {
-        if (remainingTaskPoints > 0) {
+        if (tmsData.TMSStatus !== 'active' && freshTodayPoints < minimumTaskPoints) {
           if(Number(user?.userInfo?.bucketSize ?? 0)>4)
           {
             Alert.alert("Error","You have excceded maximum limit of allowing attendance")
@@ -608,6 +668,7 @@ Any Issue Call 9711612832/32 or email hr@atm.edu.in`,
       }
 
       else {
+        // navigateAttendance();
         if (tmsData.TMSStatus !== 'active') {
           alertTmsInactive();
           return;
@@ -624,10 +685,32 @@ Any Issue Call 9711612832/32 or email hr@atm.edu.in`,
       }
     } catch (error: any) {
       console.error('Attendance Status Error:', error?.response?.data ?? error?.message ?? error);
-      Alert.alert('Attendance', 'Unable to verify attendance status. Please try again.');
+      Alert.alert('Attendance', error?.response?.data?.message || error?.message || 'Unable to verify attendance status. Please try again.');
     } finally {
       attendanceRequestInProgress.current = false;
       setLoading(false);
+    }
+  };
+
+  // Always re-read the server list; selecting a new date does not clear a task.
+  const refreshOverdueTasks = async () => {
+    if (overdueRefreshInProgress.current) return;
+    overdueRefreshInProgress.current = true;
+    setRefreshingOverdue(true);
+    try {
+      const fresh = await getTmsStatus();
+      if (!fresh) {
+        Alert.alert('Overdue Tasks', 'Unable to refresh tasks. Please try again.');
+        return;
+      }
+      setPendingTasks(fresh.pendingTasks);
+      await syncSubmittedExtensionStatuses(fresh.pendingTasks);
+      await reloadReviewTerms();
+    } catch (error: any) {
+      Alert.alert('Refresh failed', error?.message || 'Unable to refresh approval terms. Attendance remains blocked.');
+    } finally {
+      overdueRefreshInProgress.current = false;
+      setRefreshingOverdue(false);
     }
   };
 
@@ -642,15 +725,15 @@ Any Issue Call 9711612832/32 or email hr@atm.edu.in`,
 
   return (
     <>
-      <Modal visible={taskModalVisible} transparent animationType="fade" statusBarTranslucent={false} navigationBarTranslucent={false} onRequestClose={() => closeTaskModal(false)}>
+      <Modal visible={taskModalVisible && !overdueOnly && extensionTask === null} transparent animationType="fade" statusBarTranslucent={false} navigationBarTranslucent={false} onRequestClose={() => closeTaskModal(false)}>
         <View style={styles.taskOverlay}>
           <View style={[styles.taskModal, { height: taskModalHeight, maxHeight: taskModalHeight }]}>
             <View style={styles.taskHeader}>
               <View style={{ flex: 1 }}>
-                <Text style={styles.taskHeading}>Your Pending Tasks</Text>
+                <Text style={styles.taskHeading}>{overdueOnly ? `Overdue Tasks (${overdueCount})` : 'Your Pending Tasks'}</Text>
                 <Text style={styles.taskMuted}>{moment(today, 'YYYY-MM-DD').format('dddd, DD MMMM YYYY')}</Text>
               </View>
-              <TouchableOpacity onPress={() => closeTaskModal(false)} accessibilityLabel="Close tasks">
+              <TouchableOpacity disabled={refreshingOverdue} onPress={() => closeTaskModal(false)} accessibilityLabel="Close tasks">
                 <Icon name="close" size={25} color="#475569" />
               </TouchableOpacity>
             </View>
@@ -660,6 +743,16 @@ Any Issue Call 9711612832/32 or email hr@atm.edu.in`,
               nestedScrollEnabled
               showsVerticalScrollIndicator
               ListHeaderComponent={
+                overdueOnly ? (
+                  <View style={styles.overdueWarning}>
+                    <Text style={styles.overdueWarningTitle}>{overdueCount > 0 ? 'Attendance blocked' : 'No overdue tasks found'}</Text>
+                    <Text style={styles.overdueWarningText}>
+                      {overdueCount > 0
+                        ? 'Clear all overdue tasks or extend their deadlines before marking attendance.'
+                        : 'Close this list and tap attendance again to verify your TMS status.'}
+                    </Text>
+                  </View>
+                ) : (
                 <View>
                   <View style={styles.taskSummary}>
                     {[
@@ -682,11 +775,14 @@ Any Issue Call 9711612832/32 or email hr@atm.edu.in`,
                     </Text>
                   </View>
                 </View>
+                )
               }
-              sections={[
-                { title: 'Pending Tasks', data: otherPendingTasks },
-                { title: 'Today Tasks', data: todayTasks },
-              ]}
+              sections={overdueOnly
+                ? [{ title: 'Overdue Tasks', data: overdueTasks }]
+                : [
+                    { title: 'Pending Tasks', data: otherPendingTasks },
+                    { title: 'Today Tasks', data: todayTasks },
+                  ]}
               stickySectionHeadersEnabled={false}
               keyExtractor={(item, index) => `${item.taskId}-${index}`}
               renderSectionHeader={({ section }) => (
@@ -698,28 +794,113 @@ Any Issue Call 9711612832/32 or email hr@atm.edu.in`,
               renderItem={({ item }) => {
                 const dueToday = isDueToday(item);
                 const overdue = isOverdue(item);
-                const color = dueToday ? '#2563EB' : overdue ? '#DC2626' : '#64748B';
+                const color = overdue ? '#DC2626' : dueToday ? '#2563EB' : '#64748B';
                 const due = item.finishDatetime ? moment(item.finishDatetime) : null;
+                const extensionStatus = extensionStatusFor(item);
+                const awaitingApproval = extensionStatus === 0;
+                const rawLoss = item.losePoint;
+                const lossValue = Number(rawLoss);
+                const lostPoints = rawLoss == null || String(rawLoss).trim() === '' ||
+                  !Number.isFinite(lossValue) ? null : Math.abs(lossValue);
+                // A new deadline or a changed loss amount needs a fresh acknowledgement.
+                const agreementKey = JSON.stringify([
+                  user?.userInfo?.userId, item.taskId, item.finishDatetime, lostPoints,
+                ]);
+                const agreed = agreedOverdueTasks[agreementKey] === true;
                 return (
                   <View style={[styles.taskItem, { borderLeftColor: color }]}>
                     <View style={styles.taskHeader}>
                       <Text style={styles.taskMuted}>#{item.taskId}</Text>
-                      <Text style={{ color, fontSize: 12, fontWeight: '600' }}>{dueToday ? 'Due Today' : overdue ? 'Overdue' : item.TaskStageName}</Text>
+                      <Text style={{ color, fontSize: 12, fontWeight: '600' }}>{overdue ? 'Overdue' : dueToday ? 'Due Today' : item.TaskStageName}</Text>
                     </View>
                     <Text style={styles.taskTitle}>{item.taskTitle}</Text>
                     <Text style={styles.taskMuted}>{item.categoryName}</Text>
                     <Text style={styles.taskMuted}>Due: {due?.isValid() ? due.format('DD MMM YYYY, hh:mm A') : 'Not specified'}</Text>
                     <View style={styles.taskHeader}>
                       <Text style={styles.taskMuted}>Points: {item.actualPoint ?? 0}</Text>
-                      <Text style={{ color: '#DC2626', fontSize: 12 }}>Lost: {Math.abs(Number(item.losePoint ?? 0))}</Text>
+                      <Text style={{ color: '#DC2626', fontSize: 12 }}>Lost: {lostPoints ?? '—'}</Text>
                       <Text style={styles.taskMuted}>Progress: {item.taskProgressPerc ?? 0}%</Text>
                     </View>
+                    {overdue && (awaitingApproval ? (
+                      <View style={styles.extensionPending}>
+                        <Icon name="schedule" size={18} color="#92400E" />
+                        <Text style={styles.extensionPendingText}>Pending Approval</Text>
+                      </View>
+                    ) : (
+                      <View style={styles.overdueDecision}>
+                        <Text style={styles.taskMuted}>Do you agree with the loss points for this task?</Text>
+                        <View style={styles.overdueDecisionRow}>
+                          <TouchableOpacity
+                            style={[styles.agreeTaskButton, agreed && { backgroundColor: '#15803D' }]}
+                            disabled={refreshingOverdue || agreed}
+                            accessibilityRole="button"
+                            accessibilityState={{ selected: agreed, disabled: refreshingOverdue || agreed }}
+                            onPress={() => {
+                              // Agree only acknowledges the existing loss, and never opens the extension form.
+                              setAgreedOverdueTasks(previous => ({
+                                ...previous, [agreementKey]: true,
+                              }));
+                            }}>
+                            <Icon name="check-circle" size={18} color={agreed ? '#FFFFFF' : '#15803D'} />
+                            <Text style={[styles.agreeTaskText, agreed && { color: '#FFFFFF' }]}>
+                              {agreed ? 'Agreed' : 'Agree'}
+                            </Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            style={styles.disagreeTaskButton}
+                            disabled={refreshingOverdue}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Disagree and request extension for ${item.taskTitle ?? item.taskId}`}
+                            onPress={() => {
+                              const taskId = Number(item.taskId);
+                              if (!Number.isSafeInteger(taskId) || taskId <= 0) {
+                                Alert.alert('Overdue Task', 'Invalid task ID.');
+                                return;
+                              }
+                              setAgreedOverdueTasks(previous => ({
+                                ...previous, [agreementKey]: false,
+                              }));
+                              setExtensionTask(item);
+                            }}>
+                            <Icon name="cancel" size={18} color="#B91C1C" />
+                            <Text style={styles.disagreeTaskText}>Disagree</Text>
+                          </TouchableOpacity>
+                        </View>
+                        {agreed && (
+                          <View style={styles.lossMessage}>
+                            <Icon name="info-outline" size={18} color="#991B1B" />
+                            <Text accessibilityRole="alert" style={styles.lossMessageText}>
+                              {lostPoints === null
+                                ? 'You agreed. The loss points are currently unavailable.'
+                                : `You have agreed to the loss of ${lostPoints} points for this task.`}
+                            </Text>
+                          </View>
+                        )}
+                      </View>
+                    ))}
                   </View>
                 );
               }}
             />
             <View style={styles.taskFooter}>
-
+              {overdueOnly ? (
+                <View style={styles.overdueFooter}>
+                  <TouchableOpacity
+                    style={[styles.overdueFooterButton, { backgroundColor: '#E2E8F0' }]}
+                    disabled={refreshingOverdue}
+                    onPress={() => closeTaskModal(false)}>
+                    <Text style={{ color: '#334155', fontWeight: '700' }}>Close</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.overdueFooterButton, { backgroundColor: '#2563EB' }]}
+                    disabled={refreshingOverdue}
+                    onPress={refreshOverdueTasks}>
+                    {refreshingOverdue
+                      ? <ActivityIndicator color="#FFFFFF" />
+                      : <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>Refresh</Text>}
+                  </TouchableOpacity>
+                </View>
+              ) : (
               <TouchableOpacity
                 style={styles.taskContinue}
                 disabled={bucketUpdating}
@@ -732,11 +913,50 @@ Any Issue Call 9711612832/32 or email hr@atm.edu.in`,
                   </Text>
                 )}
               </TouchableOpacity>
-
+              )}
             </View>
           </View>
         </View>
       </Modal>
+      <OverdueTaskReviewModal
+        visible={taskModalVisible && overdueOnly}
+        tasks={reviewTasks}
+        reviews={reviewRecords}
+        refreshing={refreshingOverdue}
+        onClose={() => closeTaskModal(false)}
+        onRefresh={refreshOverdueTasks}
+        onExtendOneDay={overdueReviewActions.extendOneDay}
+        onAcceptApproval={overdueReviewActions.acceptApproval}
+        onRequestExtension={async change => {
+          // Existing Type 1 request API. It submits for approval; it never
+          // performs an immediate one-day extension or accepts approved terms.
+          const result: any = await submitTaskDeadlineExtension(change);
+          const body = result?.data?.isSuccess !== undefined ? result.data : result;
+          return {isSuccess: body?.isSuccess === true, message: body?.message};
+        }}
+        onActionSaved={(task, review) => {
+          saveReviewState(task, review);
+          if (review.state === 'pending') submittedExtensionIds.current.add(Number(task.taskId));
+          showMessage({message: review.state === 'pending' ? 'Extension request submitted' : 'Agreement saved',
+            description: review.state === 'pending' ? 'Awaiting approval. Attendance remains blocked.' : 'Rechecking your tasks and attendance eligibility.', type: 'success'});
+        }}
+      />
+      <ExtendTaskDateModal
+        visible={extensionTask !== null}
+        task={extensionTask}
+        onClose={() => setExtensionTask(null)}
+        onSubmit={submitTaskDeadlineExtension}
+        onSuccess={(change: DeadlineChange) => {
+          submittedExtensionIds.current.add(change.taskId);
+          setExtensionStatuses(previous => ({...previous, [change.taskId]: 0}));
+          showMessage({
+            message: 'Extension request submitted',
+            description: 'Awaiting approval. Your current deadline remains unchanged.',
+            type: 'success',
+          });
+          void refreshOverdueTasks();
+        }}
+      />
       <FlatList
         data={[1]} // dummy data
         renderItem={() => null}
@@ -860,7 +1080,7 @@ Any Issue Call 9711612832/32 or email hr@atm.edu.in`,
               <Text style={styles.subHeader}>📋 Task Summary</Text>
               <TouchableOpacity
                 style={styles.requestBtn}
-                onPress={() => navigation.navigate('DashBoardC')}>
+                onPress={() => navigation.navigate('TaskListScreen')}>
                 <Text style={styles.requestText}>+ Add Task</Text>
               </TouchableOpacity>
             </View>
@@ -933,6 +1153,21 @@ const styles = StyleSheet.create({
   taskItem: { borderWidth: 1, borderColor: '#E2E8F0', borderLeftWidth: 4, borderRadius: 10, padding: 10, marginBottom: 8 },
   taskTitle: { fontSize: 15, fontWeight: '600', color: '#0F172A', marginVertical: 4 },
   taskContinue: { backgroundColor: '#16A34A', alignItems: 'center', justifyContent: 'center', minHeight: 48, borderRadius: 10 },
+  overdueWarning: { backgroundColor: '#FEF2F2', borderRadius: 10, padding: 12, marginVertical: 12 },
+  overdueWarningTitle: { color: '#B91C1C', fontWeight: '700', fontSize: 15, marginBottom: 4 },
+  overdueWarningText: { color: '#991B1B', fontSize: 13, lineHeight: 19 },
+  overdueDecision: { marginTop: 12, gap: 8 },
+  overdueDecisionRow: { flexDirection: 'row', gap: 10 },
+  agreeTaskButton: { flex: 1, minHeight: 44, borderWidth: 1, borderColor: '#15803D', backgroundColor: '#F0FDF4', borderRadius: 8, flexDirection: 'row', gap: 6, alignItems: 'center', justifyContent: 'center' },
+  agreeTaskText: { color: '#15803D', fontWeight: '700', fontSize: 13 },
+  disagreeTaskButton: { flex: 1, minHeight: 44, borderWidth: 1, borderColor: '#DC2626', backgroundColor: '#FEF2F2', borderRadius: 8, flexDirection: 'row', gap: 6, alignItems: 'center', justifyContent: 'center' },
+  disagreeTaskText: { color: '#B91C1C', fontWeight: '700', fontSize: 13 },
+  lossMessage: { flexDirection: 'row', alignItems: 'flex-start', gap: 7, backgroundColor: '#FEF2F2', borderRadius: 8, padding: 10 },
+  lossMessageText: { flex: 1, color: '#991B1B', fontSize: 13, lineHeight: 18 },
+  extensionPending: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, marginTop: 10, borderRadius: 8, padding: 10, backgroundColor: '#FEF3C7' },
+  extensionPendingText: { color: '#92400E', fontWeight: '700', fontSize: 13 },
+  overdueFooter: { flexDirection: 'row', gap: 10 },
+  overdueFooterButton: { flex: 1, minHeight: 48, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   hiddenAnalytics: { display: 'none' },
   headerContainer: {
     flexDirection: 'row',

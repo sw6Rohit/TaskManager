@@ -1,7 +1,6 @@
 // StudentList.js
 import React, { useState } from 'react';
 import { View, Text, FlatList, TouchableOpacity, StyleSheet, Modal, Alert } from 'react-native';
-import AddStudent from './AddStudent';
 import Constant from '../utils/Constant';
 import { axiosRequest } from '../utils/ApiRequest';
 import { useSelector } from 'react-redux';
@@ -101,7 +100,7 @@ const navigation =useNavigation()
   "LastVisitSource": null
 }
 
-   await axiosRequest('http://61.246.33.108:8069/savelead', Constant.API_REQUEST_METHOD.POST, param)
+   await axiosRequest('https://studentapinew.university99.com/api/hrms/HRMS02AttendanceReport/savelead', Constant.API_REQUEST_METHOD.POST, param)
           .then(({ data }) => {
             console.log(data);
   
@@ -161,13 +160,6 @@ const navigation =useNavigation()
         renderItem={renderItem}
         contentContainerStyle={{ paddingBottom: 16 }}
       />
-
-      <Modal visible={showForm} animationType="slide">
-        <AddStudent
-          onSubmit={saveStudent}
-          onCancel={() => setShowForm(false)}
-        />
-      </Modal>
     </View>
   );
 };

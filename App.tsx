@@ -4,11 +4,9 @@ import {navigate, navigationRef} from './src/navigation/RootNavigation';
 import {NavigationContainer} from '@react-navigation/native';
 import {createNativeStackNavigator} from '@react-navigation/native-stack';
 import Login from './src/Login/Login';
-import DashBoard from './src/Dashboard';
 import FlashMessage from 'react-native-flash-message';
 import AttendanceScreen from './src/screens/AttendanceScreen';
 import TaskSummary from './src/screens/TaskSummary';
-import DashboardSummary from './src/screens/DashboardSummary';
 import AttendanceHistory from './src/screens/AttendanceHistory';
 import StudentList from './src/screens/StudentList';
 import {SafeAreaProvider} from 'react-native-safe-area-context';
@@ -34,6 +32,7 @@ import {
 } from './src/utils/CallDisconnectListener';
 
 import {configureNativeCallSync} from './src/utils/CallSyncService';
+import TaskListScreen from './src/TaskListScreen';
 
 
 const Stack = createNativeStackNavigator();
@@ -123,7 +122,7 @@ const App = () => {
           initialRouteName="MainDrawer"
           screenOptions={{headerShown: false, animation: 'fade_from_bottom'}}>
           <Stack.Screen name="MainDrawer" component={DrawerNavigator} />
-          <Stack.Screen name="DashBoardC" component={DashBoard} />
+          <Stack.Screen name="TaskListScreen" component={TaskListScreen} />
           <Stack.Screen name="Login" component={Login} />
           <Stack.Screen name="UserProfile" component={UserProfile} />
           <Stack.Screen name="TaskSummary" component={TaskSummary} />
