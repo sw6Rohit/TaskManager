@@ -13,6 +13,7 @@ import {axiosRequest} from './utils/ApiRequest';
 import Constant from './utils/Constant';
 import Url from './utils/Url';
 import {RootState} from './redux/store';
+import ActionBar from './components/ActionBar';
 
 // Keep this file beside the original component so these relative imports resolve.
 // Field casing matches the dynamic SQL response.
@@ -251,9 +252,10 @@ const TaskListScreen = () => {
 
   return (
     <SafeAreaView style={styles.screen}>
+                        <ActionBar title= 'Task List' showBackButton />
+
       <View style={styles.header}>
         <View style={styles.headerCopy}>
-          <Text accessibilityRole="header" style={styles.heading}>Task list</Text>
           <Text style={styles.subtitle}>Tasks assigned to you</Text>
         </View>
         <TouchableOpacity
@@ -384,11 +386,10 @@ const styles = StyleSheet.create({
   filterChipText: {fontSize: 11, color: '#718096'},
   filterChipTextActive: {color: BLUE, fontWeight: '600'},
   screen: {flex: 1, backgroundColor: '#F5F7FB'},
-  header: {flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20, paddingTop: 22, paddingBottom: 20, backgroundColor: '#FFFFFF'},
+  header: {flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20, paddingTop: 2, paddingBottom: 2, backgroundColor: '#FFFFFF'},
   headerCopy: {flex: 1, paddingRight: 12},
-  heading: {fontSize: 25, letterSpacing: -0.6, fontWeight: '700', color: '#18243B'},
   subtitle: {fontSize: 12, color: '#718096', marginTop: 5, lineHeight: 18},
-  addButton: {minHeight: 46, borderRadius: 11, paddingHorizontal: 13, backgroundColor: BLUE, flexDirection: 'row', alignItems: 'center', justifyContent: 'center'},
+  addButton: {minHeight: 36, borderRadius: 11, paddingHorizontal: 13, backgroundColor: BLUE, flexDirection: 'row', alignItems: 'center', justifyContent: 'center'},
   addText: {fontSize: 12, fontWeight: '700', color: '#FFFFFF', marginLeft: 4},
   controls: {backgroundColor: '#FFFFFF', paddingHorizontal: 20, paddingBottom: 17, borderBottomWidth: 1, borderBottomColor: '#E8EDF5'},
   searchBox: {minHeight: 49, paddingLeft: 12, flexDirection: 'row', alignItems: 'center', backgroundColor: '#F7F9FC', borderWidth: 1, borderColor: '#E3E9F1', borderRadius: 11},

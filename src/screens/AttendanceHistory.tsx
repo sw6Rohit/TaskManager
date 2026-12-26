@@ -11,6 +11,7 @@ import { RootState } from '../redux/store';
 import { getAddressFromLatLng } from '../utils/Helper';
 import DropdownModal from '../components/DropdownModal';
 import sampleAttendance from '../mock/attendanceHistory.json';
+import ActionBar from '../components/ActionBar';
 const REPORT_URL = 'https://studentapinew.university99.com/api/hrms/HRMS02AttendanceReport/getreport';
 const REVIEW_URL =
     'https://studentapinew.university99.com/api/hrms/HRMS02AttendancePunchReview/operation';
@@ -1090,94 +1091,6 @@ export default function AttendanceHistory() {
         </View>
     );
 
-    if (isAdmin) {
-        return (
-            <SafeAreaView style={s.container}>
-                <View style={s.header}>
-                    <TouchableOpacity onPress={() => selectedEmployee ? setSelectedEmployee(null) : navigation.goBack()} disabled={saving}>
-                        <Icon name="arrow-back" size={24} color="#173655" />
-                    </TouchableOpacity>
-                    <Text style={[s.title, s.flex]}>Employee Attendance</Text>
-                    <TouchableOpacity onPress={fetchAdminRequests} disabled={saving}>
-                        <Icon name="refresh" size={24} color="#1559a1" />
-                    </TouchableOpacity>
-                </View>
-                <View style={s.filters}>
-                    <View style={s.flex}>
-                        <DropdownModal
-                            data={Array.from({length: 12}, (_, i) => ({label: moment().month(i).format('MMMM'), value: i + 1}))}
-                            value={month}
-                            onSelect={(v: any) => {if (!saving && Number(v.value) !== month.value) {setAdminRequests([]); setAdminRows([]); setSelectedEmployee(null); setMonth({value: Number(v.value)});}}}
-                            placeholder={moment().month(month.value - 1).format('MMMM')}
-                        />
-                    </View>
-                    <View style={s.flex}>
-                        <DropdownModal
-                            data={Array.from({length: 10}, (_, i) => ({label: String(moment().year() - i), value: moment().year() - i}))}
-                            value={year}
-                            onSelect={(v: any) => {if (!saving && Number(v.value) !== year.value) {setAdminRequests([]); setAdminRows([]); setSelectedEmployee(null); setYear({value: Number(v.value)});}}}
-                            placeholder={String(year.value)}
-                        />
-                    </View>
-                </View>
-                <View style={s.counterGrid}>
-                    {['All','Requests','Agreed','Pending','Present','Absent'].map(filter => {
-                        const scope = selectedEmployee ? employees.get(selectedEmployee) || [] : adminRows;
-                        const count = filter === 'All' ? (selectedEmployee ? adminCount(scope,'All') : employees.size)
-                            : filter === 'Requests' ? requestCountFor(scope) : adminCount(scope,filter);
-                        return <TouchableOpacity key={filter} onPress={() => setAdminFilter(filter)}
-                            style={[s.counter, filter === 'Agreed' || filter === 'Present' ? s.counterGreen : filter === 'Absent' ? s.counterRed : filter === 'Pending' || filter === 'Requests' ? s.counterAmber : null, adminFilter === filter && s.counterSelected]}>
-                            <Text style={s.count}>{adminLoading ? '—' : count}</Text>
-                            <Text style={s.small}>{filter === 'All' ? (selectedEmployee ? 'Total Days' : 'Employees') : filter}</Text>
-                        </TouchableOpacity>;
-                    })}
-                </View>
-                {selectedEmployee ? <TouchableOpacity style={s.details} onPress={() => setSelectedEmployee(null)}>
-                    <Text style={s.blue}>‹ All employees · {employees.get(selectedEmployee)?.[0]?.EmployeeName || `Employee ${selectedEmployee}`}</Text>
-                </TouchableOpacity> : <TextInput style={s.input} value={adminSearch} onChangeText={setAdminSearch}
-                    placeholder="Search employee name / UserId" />}
-                {adminError ? <Text style={s.red}>{adminError}</Text> : null}
-                {selectedEmployee ? <FlatList key="employee-days" data={employeeDays}
-                    keyExtractor={(r,i) => `${sourceKey(r)}:${i}`} refreshing={adminLoading} onRefresh={fetchAdminRequests}
-                    ListEmptyComponent={!adminLoading ? <Text style={s.empty}>No dates in this filter.</Text> : null}
-                    renderItem={({item:r}) => <View style={[s.card,isSunday(r) && s.sundayCard]}>
-                        <View style={s.cardHead}><Text style={s.date}>{dateOf(r).format('ddd, DD MMM')}</Text>
-                            <Text style={isAbsentDay([r]) ? s.red : s.blue}>{r.Status || '—'}</Text>
-                            <Text style={s.small}>{isNotDue(r) && !r.LeaveDecision ? 'Not due' : statusLabel(r)}</Text></View>
-                        {(['IN','OUT'] as const).map(t => <View key={t} style={s.punchRow}>
-                            <Text style={s.punchLabel}>{t}</Text><Text style={[s.time,s.flex]}>{displayTime(t === 'IN' ? r.InTime : r.OutTime)}</Text>
-                            <Text style={s.small}>{isNotDue(r) ? '—' : required(r).length === 0 ? 'Auto Verified' : statusOf(r,t)}</Text>
-                        </View>)}
-                        {requestsFor(r).map(renderAdminRequest)}
-                        {r.Hr_Remarks ? <Text style={s.info}>Admin: {r.Hr_Remarks}</Text> : null}
-                    </View>}/>
-                : <FlatList key="employees" data={employeeList} keyExtractor={e => e.id}
-                    refreshing={adminLoading} onRefresh={fetchAdminRequests}
-                    ListEmptyComponent={!adminLoading ? <Text style={s.empty}>No matching employees.</Text> : null}
-                    renderItem={({item:e}) => <TouchableOpacity style={s.card} onPress={() => setSelectedEmployee(e.id)}>
-                        <View style={s.cardHead}><Icon name="person" size={22} color="#1559a1"/><View style={s.flex}><Text style={s.date}>{e.name}</Text><Text style={s.small}>UserId: {e.id}</Text></View><Icon name="chevron-right" size={22} color="#1559a1"/></View>
-                        <View style={[s.counterGrid,{padding:8}]}>{['Present','Absent','Agreed','Pending','Requests'].map(f => <View key={f} style={[s.counter,{width:'19%'},f === 'Absent' ? s.counterRed : f === 'Requests' || f === 'Pending' ? s.counterAmber : s.counterGreen]}><Text style={s.count}>{f === 'Requests' ? requestCountFor(e.rows) : adminCount(e.rows,f)}</Text><Text style={s.small}>{f}</Text></View>)}</View>
-                    </TouchableOpacity>}/>} 
-                <Modal visible={!!adminDialog} transparent animationType="slide" onRequestClose={() => {if (!saving) setAdminDialog(null);}}>
-                    <KeyboardAvoidingView style={s.overlay} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-                        <View style={s.sheet}>
-                            <Text style={s.title}>{adminDialog?.approve ? 'Approve' : 'Reject'} {adminDialog?.item.Punch} request</Text>
-                            <Text style={s.small}>{adminDialog ? stageLabel(adminDialog.item) : ''} decision</Text>
-                            <TextInput style={[s.input, s.textarea]} multiline maxLength={500} editable={!saving}
-                                value={adminRemark} onChangeText={setAdminRemark} placeholder="Admin remarks (required for rejection)" />
-                            <TouchableOpacity style={[s.primary, saving && s.disabled]} disabled={saving} onPress={submitAdminDecision}>
-                                <Text style={s.primaryText}>{saving ? 'Saving…' : 'Confirm decision'}</Text>
-                            </TouchableOpacity>
-                            <TouchableOpacity disabled={saving} onPress={() => setAdminDialog(null)} style={s.btn}>
-                                <Text style={s.blue}>Cancel</Text>
-                            </TouchableOpacity>
-                        </View>
-                    </KeyboardAvoidingView>
-                </Modal>
-            </SafeAreaView>
-        );
-    }
-
     const canRequestMissing = (r: AttendanceRecord) =>
         !isNotDue(r) && !hasTime(r.InTime) && !hasTime(r.OutTime) &&
         ['ABSENT', 'WEEKLY_OFF'].includes(typeOf(r)) &&
@@ -1222,20 +1135,12 @@ export default function AttendanceHistory() {
             tab: 'ABSENT'
         }];
     return <SafeAreaView style={s.container}>
-  <View style={s.header}>
-    <TouchableOpacity accessibilityRole="button" onPress={()=>navigation.goBack()} style={s.back}>
-      <Icon name="arrow-back" size={23} color="#173655"/>
-    </TouchableOpacity>
-    <View style={s.flex}>
-      <Text style={s.title}>Attendance Review</Text>
-      <Text numberOfLines={1} style={s.small}>
-        {user?.userInfo?.AgentName}
-      </Text>
-    </View>
-    <TouchableOpacity accessibilityRole="button" disabled={saving} onPress={fetchRecords}>
-      <Icon name="refresh" size={24} color="#1559a1"/>
-    </TouchableOpacity>
-  </View>
+  <ActionBar title= 'Attendance Review' showBackButton />
+  <View style={{paddingHorizontal: 10}}>
+  
+
+
+
   <View style={s.filters}>
     <View style={s.flex}>
       <DropdownModal data={Array.from({ length: 12 }, (_, i) => ({ label: moment().month(i).format('MMMM'), value: i + 1 }))} value={month} onSelect={(v: any) => selectPeriod(setMonth, v)} placeholder={moment().month(month.value - 1).format('MMMM')}/>
@@ -1495,13 +1400,14 @@ export default function AttendanceHistory() {
                     </View>
                 </KeyboardAvoidingView>
             </Modal>
+
+            </View> 
     </SafeAreaView>;
 }
 const s = StyleSheet.create({
     container: {
         flex: 1,
         backgroundColor: '#f5f7fa',
-        paddingHorizontal: 10
     },
     flex: { flex: 1 },
     header: {

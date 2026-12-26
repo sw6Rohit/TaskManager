@@ -16,6 +16,7 @@ import Ionicons from 'react-native-vector-icons/Ionicons';
 import {axiosRequest} from '../utils/ApiRequest';
 import Constant from '../utils/Constant';
 import { Picker } from '@react-native-picker/picker';
+import ActionBar from '../components/ActionBar';
 
 const RegisterSchema = Yup.object().shape({
   firstName: Yup.string().required('First Name is required'),
@@ -219,14 +220,12 @@ const sourceChanged = async (
   };
 
   return (
+    <View style= {{paddingBottom: 15,}}>
+      <ActionBar title= 'Student Registration' showBackButton />
     <ScrollView
       contentContainerStyle={styles.container}
       showsVerticalScrollIndicator={false}>
-      <Text style={styles.heading}>Create Account</Text>
 
-      <Text style={styles.subHeading}>Fill in your details to continue.</Text>
-
-      <Text style={styles.sectionTitle}>Student Registration</Text>
 
       <Text style={styles.sectionSubTitle}>
         Your email ID or mobile no will be used as your login ID.
@@ -562,12 +561,13 @@ const sourceChanged = async (
         )}
       </Formik>
     </ScrollView>
+    </View>
   );
 };
 
 const styles = StyleSheet.create({
   container: {
-    padding: 25,
+    
     backgroundColor: '#fff',
     flexGrow: 1,
   },

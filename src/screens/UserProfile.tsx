@@ -18,6 +18,7 @@ import {Formik} from 'formik';
 import * as Yup from 'yup';
 import Colors from '../utils/Colors';
 import {clearUser} from '../redux/slices/userSlice';
+import ActionBar from '../components/ActionBar';
 
 const UserProfile: React.FC = () => {
   const navigation = useNavigation();
@@ -50,14 +51,7 @@ const UserProfile: React.FC = () => {
   return (
     <View style={styles.container}>
       {/* Header */}
-      <View style={styles.header}>
-        <TouchableOpacity
-          onPress={() => navigation.goBack()}
-          style={styles.backButton}>
-          <Ionicons name="arrow-back" size={24} color="#fff" />
-        </TouchableOpacity>
-        <Text style={styles.headerTitle}>Profile</Text>
-      </View>
+                        <ActionBar title= 'Profile' showBackButton />
 
       {/* Profile Picture and Edit Icon */}
       <View style={styles.profileSection}>

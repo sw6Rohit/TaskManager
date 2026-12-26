@@ -65,7 +65,8 @@ const AttendanceScreen = () => {
 const frontDevice = useCameraDevice('front');
 const backDevice = useCameraDevice('back');
 
-const device = frontDevice ?? (__DEV__ ? backDevice : undefined);
+const device = frontDevice ?? backDevice;
+
 const isCameraReady = hasPermission && !!device;
 
   const navigation = useNavigation();

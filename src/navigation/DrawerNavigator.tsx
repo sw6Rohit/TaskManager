@@ -18,20 +18,40 @@ export default function DrawerNavigator() {
         headerShown: true,
       }}
       drawerContent={props => <CustomDrawer {...props} />}>
-      <Drawer.Screen name="Dashboard" component={DashboardSummary} />
+
+      <Drawer.Screen
+        name="Dashboard"
+        component={DashboardSummary}
+      />
+
       <Drawer.Screen
         name="LeadDashboardScreen"
         component={LeadDashboardScreen}
-        options={{title: 'Lead Dashboard'}}
+        options={{title: 'Lead Dashboard', headerShown: false}}
       />
 
-      <Drawer.Screen name="Attendance" component={AttendanceScreen} />
+      <Drawer.Screen
+        name="Attendance"
+        component={AttendanceScreen}
+      />
 
-      <Drawer.Screen name="AttendanceHistory" component={AttendanceHistory} />
+      <Drawer.Screen
+        name="AttendanceHistory"
+        component={AttendanceHistory}
+        options={{headerShown: false}}
+      />
 
-      <Drawer.Screen name="UserProfile" component={UserProfile} />
+      <Drawer.Screen
+        name="UserProfile"
+        component={UserProfile}
+        options={{headerShown: false}}
+      />
 
-      <Drawer.Screen name="CallAnalytics" component={CallAnalyticsScreen} />
+      <Drawer.Screen
+        name="CallAnalytics"
+        component={CallAnalyticsScreen}
+      />
+
     </Drawer.Navigator>
   );
 }
